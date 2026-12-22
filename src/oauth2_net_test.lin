@@ -1,0 +1,422 @@
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET)
+
+import jwt
+import std.encoding
+import std.net
+import std.testing
+import tls
+
+const NET_ED_SEED_HEX: String = "0101010101010101010101010101010101010101010101010101010101010101"
+const NET_ED_X1: String = "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+
+fun NetHexSeed(t: ^testing.Test) -> List[U8] {
+	match encoding.HexDecode(NET_ED_SEED_HEX) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			[]
+		}
+	}
+}
+
+fun NetFindSeq(buf: List[U8], start: I64, pat: List[U8]) -> I64 {
+	let n = buf.Len()
+	let m = pat.Len()
+	if m == 0 || n < m { return -1 }
+	var i = if start < 0 { 0 } else { start }
+	for i + m <= n {
+		var ok = true
+		var j: I64 = 0
+		for j < m {
+			if buf[i + j] != pat[j] {
+				ok = false
+				break
+			}
+			j += 1
+		}
+		if ok { return i }
+		i += 1
+	}
+	-1
+}
+
+fun NetAsciiLower(b: U8) -> U8 {
+	if b >= b'A' && b <= b'Z' {
+		(b + 32 as U8) as U8
+	} else {
+		b
+	}
+}
+
+fun NetFindHeaderContentLength(buf: List[U8], headerEnd: I64) -> I64 {
+	let pat = "content-length:"
+	let m = pat.Len()
+	var i: I64 = 0
+	for i + m <= headerEnd {
+		var ok = true
+		var j: I64 = 0
+		for j < m {
+			if NetAsciiLower(buf[i + j]) != pat.ByteAt(j) {
+				ok = false
+				break
+			}
+			j += 1
+		}
+		if ok {
+			var pos = i + m
+			for pos < headerEnd && (buf[pos] == b' ' || buf[pos] == b'\t') {
+				pos += 1
+			}
+			var val: I64 = 0
+			for pos < headerEnd {
+				let b = buf[pos]
+				if b < b'0' || b > b'9' { break }
+				val = val * 10 + (b - b'0') as I64
+				pos += 1
+			}
+			return val
+		}
+		i += 1
+	}
+	0
+}
+
+fun NetReadRequest(var stream: tls.TlsStream) -> struct(String, String) ! String {
+	let buf: List[U8] = []
+	let hdrDelim: List[U8] = [b'\r', b'\n', b'\r', b'\n']
+	let crlf: List[U8] = [b'\r', b'\n']
+	var hdrEnd: I64 = -1
+	for hdrEnd < 0 {
+		let chunk = try stream.Read(4096)
+		if chunk.Len() == 0 {
+			return .Err("oauth2 net test: EOF before request headers")
+		}
+		buf.AppendAll(chunk)
+		hdrEnd = NetFindSeq(buf, 0, hdrDelim)
+		if hdrEnd < 0 && buf.Len() > 65536 {
+			return .Err("oauth2 net test: request headers too large")
+		}
+	}
+	let headerLen = hdrEnd + 4
+	let contentLen = NetFindHeaderContentLength(buf, hdrEnd)
+	for buf.Len() < headerLen + contentLen {
+		let chunk = try stream.Read(4096)
+		if chunk.Len() == 0 { break }
+		buf.AppendAll(chunk)
+	}
+	let lineEndRaw = NetFindSeq(buf, 0, crlf)
+	let lineEnd = if lineEndRaw < 0 { hdrEnd } else { lineEndRaw }
+	let requestLine = String.FromBytes(buf[0..lineEnd])
+	var body = ""
+	if contentLen > 0 && buf.Len() >= headerLen + contentLen {
+		body = String.FromBytes(buf[headerLen..headerLen + contentLen])
+	}
+	.Ok(.(requestLine, body))
+}
+
+fun NetOidcServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig, discoveryJson: String, jwksJson: String, tokenJson: String) -> Bool {
+	var handled: I64 = 0
+	for handled < 3 {
+		let tcp = match listener.Accept() {
+			.Ok(c) => c
+			.Err(_) => return false
+		}
+		var conn = match tls.TlsServer.Accept(tcp, srvCfg) {
+			.Ok(s) => s
+			.Err(_) => {
+				var tm = tcp
+				tm.Close()
+				return false
+			}
+		}
+		let req = match NetReadRequest(var conn) {
+			.Ok(r) => r
+			.Err(_) => {
+				conn.Close()
+				return false
+			}
+		}
+		let line = req.0
+		let bodyIn = req.1
+		var status = "200 OK"
+		var body = ""
+		if line.StartsWith("GET /.well-known/openid-configuration ") {
+			body = discoveryJson
+		} else if line.StartsWith("GET /jwks ") {
+			body = jwksJson
+		} else if line.StartsWith("POST /token ") {
+			if !bodyIn.Contains("grant_type=authorization_code") || !bodyIn.Contains("code=code-1") || !bodyIn.Contains("code_verifier=") {
+				status = "400 Bad Request"
+				body = "{\"error\":\"invalid_request\"}"
+			} else {
+				body = tokenJson
+			}
+		} else {
+			status = "404 Not Found"
+			body = "{}"
+		}
+		let resp = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + I64ToString(body.Len()) + "\r\nConnection: close\r\n\r\n" + body
+		match conn.WriteString(resp) {
+			.Ok(_) => {}
+			.Err(_) => {
+				conn.Close()
+				return false
+			}
+		}
+		conn.Close()
+		handled += 1
+	}
+	true
+}
+
+fun NetAbuseServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig) -> Bool {
+	var handled: I64 = 0
+	for handled < 2 {
+		let tcp = match listener.Accept() {
+			.Ok(c) => c
+			.Err(_) => return false
+		}
+		var conn = match tls.TlsServer.Accept(tcp, srvCfg) {
+			.Ok(s) => s
+			.Err(_) => {
+				var tm = tcp
+				tm.Close()
+				return false
+			}
+		}
+		match NetReadRequest(var conn) {
+			.Ok(_) => {}
+			.Err(_) => {
+				conn.Close()
+				return false
+			}
+		}
+		let resp = if handled == 0 { "HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" } else { "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 300000\r\nConnection: close\r\n\r\n" }
+		match conn.WriteString(resp) {
+			.Ok(_) => {}
+			.Err(_) => {
+				conn.Close()
+				return false
+			}
+		}
+		conn.Close()
+		handled += 1
+	}
+	true
+}
+
+fun NetMakeClient(cfg: OAuthConfig, rootCert: tls.X509Cert) -> OAuthClient ! OAuthError {
+	let base = try OAuthClient.New(cfg)
+	var tc = tls.TlsClientConfig.Default()
+	tc.rootCas = [rootCert]
+	tc.alpnProtocols = ["http/1.1"]
+	.Ok(base.WithTlsConfig(tc))
+}
+
+@Test
+fun TestLoopbackTls13OidcDiscoveryJwksAndTokenExchange(t: ^testing.Test) {
+	let seed = NetHexSeed(t)
+	var srvCfg = match tls.TlsServerConfig.SelfSignedEd25519("localhost", ["localhost"], ["127.0.0.1"]) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	srvCfg.alpnProtocols = ["http/1.1"]
+	let rootCert = match tls.ParseX509Der(srvCfg.certChainDer[0]) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	var listener = match net.TcpListener.Listen(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0 as U16)) {
+		.Ok(l) => l
+		.Err(e) => {
+			t.Fail("TLS listener failed: " + e.message)
+			return
+		}
+	}
+	let port = listener.Port() as I64
+	let issuer = "https://localhost:" + I64ToString(port)
+	let accessToken = "access-1"
+	let atHash = ComputeAtHash(.EdDSA, accessToken)
+	let claims = jwt.Claims{
+		iss: issuer
+		sub: "net-user"
+		aud: ["client-1", "api-2"]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-net").WithStr("azp", "client-1").WithStr("at_hash", atHash)
+	let idToken = match jwt.SignEdDsa(claims, seed, "ed-net") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let jwksJson = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-net\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + NET_ED_X1 + "\"}]}"
+	let discoveryJson = "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\",\"token_endpoint\":\"" + issuer + "/token\",\"jwks_uri\":\"" + issuer + "/jwks\"}"
+	let tokenJson = "{\"access_token\":\"" + accessToken + "\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"refresh-net\",\"id_token\":\"" + idToken + "\"}"
+	let srvTask = spawn { NetOidcServer(listener, srvCfg, discoveryJson, jwksJson, tokenJson) }
+	let cfg = OAuthConfig{
+		issuer: issuer
+		authorizationEndpoint: issuer + "/authorize"
+		tokenEndpoint: issuer + "/token"
+		jwksUri: issuer + "/jwks"
+		clientId: "client-1"
+		clientSecret: "s3cr3t"
+		redirectUri: "https://app.example/callback"
+	}
+	let client = match NetMakeClient(cfg, rootCert) {
+		.Ok(c) => c
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail("OAuthClient.New failed: " + e.ToString())
+			return
+		}
+	}
+	let disc = match client.FetchDiscovery() {
+		.Ok(d) => d
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail("FetchDiscovery failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(disc.issuer, issuer)
+	t.Equal(disc.tokenEndpoint, issuer + "/token")
+	t.Equal(disc.jwksUri, issuer + "/jwks")
+	let jwks = match client.FetchJwks(disc.jwksUri) {
+		.Ok(j) => j
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail("FetchJwks failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(jwks.Len(), 1)
+	let bytes: List[U8] = []
+	var bi: I64 = 0
+	for bi < 32 {
+		bytes.Push((bi + 1) as U8)
+		bi += 1
+	}
+	let pkce = match GeneratePkceS256WithBytes(bytes) {
+		.Ok(p) => p
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let ts = match client.ExchangeCode("code-1", pkce.verifier, cfg.redirectUri, 1900000000) {
+		.Ok(v) => v
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail("ExchangeCode failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(ts.accessToken, accessToken)
+	t.Equal(ts.idToken, idToken)
+	t.Equal(ts.refreshToken, "refresh-net")
+	t.Equal(ts.expiresAtUnixSec, 1900003600)
+	let oidcOpts = OidcVerifyOptions{
+		issuer: issuer
+		clientId: "client-1"
+		nonce: "nonce-net"
+		accessToken: accessToken
+		clockSkewSec: 60
+	}
+	match VerifyOidcIdToken(ts.idToken, jwks, oidcOpts, 1950000000) {
+		.Ok(c) => {
+			t.Equal(c.sub, "net-user")
+			t.Equal(c.atHash, atHash)
+		}
+		.Err(e) => t.Fail("VerifyOidcIdToken over loopback failed: " + e.ToString())
+	}
+	let srvOk = srvTask.Join()
+	listener.Close()
+	t.Assert(srvOk, "loopback TLS 1.3 OIDC server assertions failed")
+}
+
+@Test
+fun TestLoopbackTls13TokenRedirectAndOversizedResponseRejected(t: ^testing.Test) {
+	var srvCfg = match tls.TlsServerConfig.SelfSignedEd25519("localhost", ["localhost"], ["127.0.0.1"]) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	srvCfg.alpnProtocols = ["http/1.1"]
+	let rootCert = match tls.ParseX509Der(srvCfg.certChainDer[0]) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	var listener = match net.TcpListener.Listen(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0 as U16)) {
+		.Ok(l) => l
+		.Err(e) => {
+			t.Fail("TLS listener failed: " + e.message)
+			return
+		}
+	}
+	let port = listener.Port() as I64
+	let issuer = "https://localhost:" + I64ToString(port)
+	let srvTask = spawn { NetAbuseServer(listener, srvCfg) }
+	let cfg = OAuthConfig{
+		issuer: issuer
+		authorizationEndpoint: issuer + "/authorize"
+		tokenEndpoint: issuer + "/token"
+		jwksUri: issuer + "/jwks"
+		clientId: "client-1"
+		clientSecret: "s3cr3t"
+		redirectUri: "https://app.example/callback"
+	}
+	let client = match NetMakeClient(cfg, rootCert) {
+		.Ok(c) => c
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail("OAuthClient.New failed: " + e.ToString())
+			return
+		}
+	}
+	let bytes: List[U8] = []
+	var bi: I64 = 0
+	for bi < 32 {
+		bytes.Push((bi + 7) as U8)
+		bi += 1
+	}
+	let pkce = match GeneratePkceS256WithBytes(bytes) {
+		.Ok(p) => p
+		.Err(e) => {
+			listener.Close()
+			_ = srvTask.Join()
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match client.ExchangeCode("code-1", pkce.verifier, cfg.redirectUri, 1900000000) {
+		.Ok(_) => t.Fail("token endpoint 302 redirect must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+	match client.ExchangeCode("code-1", pkce.verifier, cfg.redirectUri, 1900000000) {
+		.Ok(_) => t.Fail("token endpoint >256 KiB response must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.LimitExceeded)
+	}
+	let srvOk = srvTask.Join()
+	listener.Close()
+	t.Assert(srvOk, "loopback TLS 1.3 abuse server assertions failed")
+}

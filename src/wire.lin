@@ -1,0 +1,493 @@
+//! Pure Sans-IO OAuth 2.0 / OIDC request builders and response parsers.
+//!
+//! Covers RFC 6749 authorization/token requests, RFC 7636 PKCE S256, RFC 8628
+//! device flow, token response/error mapping, and OIDC discovery parsing.
+
+import jwt
+import std.json
+import url
+
+const I64_MAX_VAL: I64 = 9223372036854775807
+const JSON_MAX_DEPTH: I64 = 32
+const TOKEN_GRANT_AUTH_CODE: String = "authorization_code"
+const TOKEN_GRANT_CLIENT_CREDENTIALS: String = "client_credentials"
+const TOKEN_GRANT_REFRESH_TOKEN: String = "refresh_token"
+const TOKEN_GRANT_DEVICE_CODE: String = "urn:ietf:params:oauth:grant-type:device_code"
+
+fun HasControlOrNul(s: String) -> Bool {
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b < 0x20 as U8 || b == 0x7F as U8 { return true }
+		i += 1
+	}
+	false
+}
+
+fun IsLoopbackHost(host: String) -> Bool {
+	if host == "localhost" { return true }
+	if host == "127.0.0.1" { return true }
+	if host == "::1" { return true }
+	false
+}
+
+/// Validates that `rawUrl` is an absolute `https://` endpoint URL (with optional
+/// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs).
+pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> Unit ! OAuthError {
+	if rawUrl.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not be empty"))
+	}
+	if HasControlOrNul(rawUrl) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL contains control characters"))
+	}
+	let parsed = match url.Parse(rawUrl) {
+		.Ok(u) => u
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid ${fieldName} URL: " + e))
+	}
+	if parsed.hasUser || parsed.hasPassword {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain userinfo"))
+	}
+	if parsed.host.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must include a host"))
+	}
+	if parsed.fragment.Len() > 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not contain a fragment"))
+	}
+	if parsed.scheme == "https" { return .Ok(.()) }
+	if parsed.scheme == "http" && allowInsecureLoopback && IsLoopbackHost(parsed.host) {
+		return .Ok(.())
+	}
+	.Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must use https://"))
+}
+
+/// Validates the OAuth client configuration (client id, endpoints, redirect URI, and scopes).
+pub fun ValidateOAuthConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
+	if cfg.clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if HasControlOrNul(cfg.clientId) || HasControlOrNul(cfg.clientSecret) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: client credentials contain control characters"))
+	}
+	if cfg.tokenEndpoint.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: tokenEndpoint must not be empty"))
+	}
+	try ValidateHttpsUrl(cfg.tokenEndpoint, cfg.allowInsecureLoopback, "token endpoint")
+	if cfg.authorizationEndpoint.Len() > 0 {
+		try ValidateHttpsUrl(cfg.authorizationEndpoint, cfg.allowInsecureLoopback, "authorization endpoint")
+	}
+	if cfg.jwksUri.Len() > 0 {
+		try ValidateHttpsUrl(cfg.jwksUri, cfg.allowInsecureLoopback, "jwks_uri")
+	}
+	if cfg.issuer.Len() > 0 {
+		try ValidateHttpsUrl(cfg.issuer, cfg.allowInsecureLoopback, "issuer")
+	}
+	if cfg.redirectUri.Len() > 0 {
+		try ValidateHttpsUrl(cfg.redirectUri, cfg.allowInsecureLoopback, "redirect URI")
+	}
+	for s in cfg.scopes {
+		if HasControlOrNul(s) || s.Contains(" ") {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
+		}
+	}
+	.Ok(.())
+}
+
+fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
+	if cfg.clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if cfg.authorizationEndpoint.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: authorizationEndpoint must not be empty"))
+	}
+	if cfg.redirectUri.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: redirectUri must not be empty"))
+	}
+	try ValidateHttpsUrl(cfg.authorizationEndpoint, cfg.allowInsecureLoopback, "authorization endpoint")
+	try ValidateHttpsUrl(cfg.redirectUri, cfg.allowInsecureLoopback, "redirect URI")
+	for s in cfg.scopes {
+		if HasControlOrNul(s) || s.Contains(" ") {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
+		}
+	}
+	.Ok(.())
+}
+
+fun IsReservedAuthParam(key: String) -> Bool {
+	if key == "response_type" { return true }
+	if key == "client_id" { return true }
+	if key == "redirect_uri" { return true }
+	if key == "scope" { return true }
+	if key == "state" { return true }
+	if key == "nonce" { return true }
+	if key == "code_challenge" { return true }
+	if key == "code_challenge_method" { return true }
+	false
+}
+
+/// Builds an RFC 6749 §4.1.1 authorization-code URL with mandatory PKCE S256.
+///
+/// - Requires an `https://` authorization endpoint and redirect URI; plaintext
+///   `http://localhost` is permitted only when `cfg.allowInsecureLoopback` is true.
+/// - Always emits `code_challenge_method=S256`; caller-supplied `plain` or any
+///   reserved parameter override in `extraParams` is rejected with `SecurityViolation`.
+pub fun BuildAuthorizationUrl(cfg: OAuthConfig, state: String, nonce: String, pkceChallenge: String, extraParams: Map[String, String]) -> String ! OAuthError {
+	try ValidateAuthUrlConfig(cfg)
+	if state.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state must not be empty"))
+	}
+	if HasControlOrNul(state) || HasControlOrNul(nonce) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state/nonce contain control characters"))
+	}
+	if !IsValidPkceS256Challenge(pkceChallenge) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: PKCE challenge must be a 43-character Base64URL S256 challenge"))
+	}
+	let parsed = match url.Parse(cfg.authorizationEndpoint) {
+		.Ok(u) => u
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint URL: " + e))
+	}
+	var vals = match parsed.Query() {
+		.Ok(q) => q
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint query: " + e))
+	}
+	vals.Set("response_type", "code")
+	vals.Set("client_id", cfg.clientId)
+	vals.Set("redirect_uri", cfg.redirectUri)
+	let scope = cfg.ScopeString()
+	if scope.Len() > 0 {
+		vals.Set("scope", scope)
+	}
+	vals.Set("state", state)
+	if nonce.Len() > 0 {
+		vals.Set("nonce", nonce)
+	}
+	vals.Set("code_challenge", pkceChallenge)
+	vals.Set("code_challenge_method", "S256")
+
+	let extraKeys = extraParams.Keys()
+	for k in extraKeys {
+		if k.Len() == 0 || HasControlOrNul(k) {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid extra authorization parameter name"))
+		}
+		if IsReservedAuthParam(k) {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: extraParams must not override reserved parameter '${k}'"))
+		}
+		let v = extraParams.GetOr(k, "")
+		if HasControlOrNul(v) {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: extra authorization parameter value contains control characters"))
+		}
+		vals.Set(k, v)
+	}
+	.Ok(parsed.WithQuery(vals).ToString())
+}
+
+fun ValidateTokenReqText(s: String, field: String) -> Unit ! OAuthError {
+	if HasControlOrNul(s) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${field} contains control characters"))
+	}
+	.Ok(.())
+}
+
+/// Builds a deterministic `application/x-www-form-urlencoded` token request body for
+/// authorization code + PKCE, client credentials, refresh token, or device code grants.
+pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
+	if req.grantType.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: grantType must not be empty"))
+	}
+	try ValidateTokenReqText(req.clientId, "clientId")
+	try ValidateTokenReqText(req.clientSecret, "clientSecret")
+	try ValidateTokenReqText(req.code, "code")
+	try ValidateTokenReqText(req.redirectUri, "redirectUri")
+	try ValidateTokenReqText(req.refreshToken, "refreshToken")
+	try ValidateTokenReqText(req.deviceCode, "deviceCode")
+	try ValidateTokenReqText(req.scope, "scope")
+	try ValidateTokenReqText(req.audience, "audience")
+	if req.clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	var vals = url.Values.New()
+	vals.Set("grant_type", req.grantType)
+	vals.Set("client_id", req.clientId)
+	if req.clientSecret.Len() > 0 {
+		vals.Set("client_secret", req.clientSecret)
+	}
+	if req.scope.Len() > 0 {
+		vals.Set("scope", req.scope)
+	}
+	if req.audience.Len() > 0 {
+		vals.Set("audience", req.audience)
+	}
+
+	if req.grantType == TOKEN_GRANT_AUTH_CODE {
+		if req.code.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: authorization code must not be empty"))
+		}
+		if req.redirectUri.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: redirectUri must not be empty"))
+		}
+		if !IsValidPkceVerifier(req.codeVerifier) {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: code_verifier must be 43..128 RFC 7636 unreserved characters"))
+		}
+		vals.Set("code", req.code)
+		vals.Set("redirect_uri", req.redirectUri)
+		vals.Set("code_verifier", req.codeVerifier)
+	} else if req.grantType == TOKEN_GRANT_CLIENT_CREDENTIALS {
+		// No additional required fields.
+	} else if req.grantType == TOKEN_GRANT_REFRESH_TOKEN {
+		if req.refreshToken.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: refreshToken must not be empty"))
+		}
+		vals.Set("refresh_token", req.refreshToken)
+	} else if req.grantType == TOKEN_GRANT_DEVICE_CODE {
+		if req.deviceCode.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: deviceCode must not be empty"))
+		}
+		vals.Set("device_code", req.deviceCode)
+	} else {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: unsupported grant_type '${req.grantType}'"))
+	}
+	.Ok(vals.Encode())
+}
+
+/// Builds the token request form for an authorization-code + PKCE exchange.
+pub fun BuildAuthorizationCodeTokenForm(clientId: String, clientSecret: String, code: String, redirectUri: String, codeVerifier: String) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_AUTH_CODE).WithClient(clientId, clientSecret).WithAuthorizationCode(code, redirectUri, codeVerifier)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds the token request form for the client-credentials grant.
+pub fun BuildClientCredentialsForm(clientId: String, clientSecret: String, scope: String) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_CLIENT_CREDENTIALS).WithClient(clientId, clientSecret).WithScope(scope)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds the token request form for the refresh-token grant.
+pub fun BuildRefreshTokenForm(clientId: String, clientSecret: String, refreshToken: String, scope: String) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_REFRESH_TOKEN).WithClient(clientId, clientSecret).WithRefreshToken(refreshToken).WithScope(scope)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds the token request form for the RFC 8628 device-code grant.
+pub fun BuildDeviceCodeForm(clientId: String, clientSecret: String, deviceCode: String) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_DEVICE_CODE).WithClient(clientId, clientSecret).WithDeviceCode(deviceCode)
+	BuildTokenRequestForm(req)
+}
+
+fun ParseJsonObjectStrict(body: String, kind: OAuthErrorKind, what: String) -> Map[String, json.JsonValue] ! OAuthError {
+	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
+	let root = match json.ParseWith(body, opts) {
+		.Ok(v) => v
+		.Err(e) => return .Err(OAuthError.New(kind, "oauth2: invalid ${what} JSON: " + e.ToString()))
+	}
+	match root {
+		.Obj(entries) => .Ok(entries)
+		_ => .Err(OAuthError.New(kind, "oauth2: ${what} JSON must be an object"))
+	}
+}
+
+fun RequireJsonString(entries: Map[String, json.JsonValue], key: String, kind: OAuthErrorKind, what: String) -> String ! OAuthError {
+	match entries.Get(key) {
+		.None => .Err(OAuthError.New(kind, "oauth2: ${what} missing '${key}'"))
+		.Some(v) => match v {
+			.Str(s) => .Ok(s)
+			_ => .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' must be a string"))
+		}
+	}
+}
+
+fun OptionalJsonString(entries: Map[String, json.JsonValue], key: String, kind: OAuthErrorKind, what: String) -> String ! OAuthError {
+	match entries.Get(key) {
+		.None => .Ok("")
+		.Some(v) => match v {
+			.Str(s) => .Ok(s)
+			_ => .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' must be a string"))
+		}
+	}
+}
+
+/// Parses an OAuth 2.0 token-endpoint response (`status`, JSON `body`, injected `nowUnixSec`).
+///
+/// - Non-2xx responses map RFC 6749 `error` values (`invalid_grant`, `invalid_client`,
+///   `slow_down`, `authorization_pending`, etc.) into `OAuthErrorKind.TokenEndpoint`
+///   with `oauthError`/`statusCode` populated.
+/// - 2xx responses require a non-empty string `access_token` and `token_type`;
+///   `expires_in` (when present) must be a non-negative integer.
+/// - Bodies larger than 256 KiB are rejected with `LimitExceeded` before JSON parsing.
+pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
+	if body.Len() > DEFAULT_MAX_RESPONSE_BYTES {
+		return .Err(OAuthError.New(.LimitExceeded, "oauth2: token response exceeds 256 KiB limit"))
+	}
+	if status < 200 || status >= 300 {
+		var code = ""
+		var desc = ""
+		// Best-effort parse to extract RFC 6749 error fields.
+		let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
+		match json.ParseWith(body, opts) {
+			.Ok(v) => match v {
+				.Obj(m) => {
+					if let .Some(ev) = m.Get("error") {
+						match ev {
+							.Str(s) => {
+								code = s
+							}
+							_ => {}
+						}
+					}
+					if let .Some(dv) = m.Get("error_description") {
+						match dv {
+							.Str(s) => {
+								desc = s
+							}
+							_ => {}
+						}
+					}
+				}
+				_ => {}
+			}
+			.Err(_) => {}
+		}
+		let base = if code.Len() > 0 { "oauth2: token endpoint error '${code}' (HTTP ${status})" } else { "oauth2: token endpoint returned HTTP ${status}" }
+		let message = if desc.Len() > 0 { base + ": " + desc } else { base }
+		return .Err(OAuthError.TokenEndpoint(message, code, status))
+	}
+
+	let entries = try ParseJsonObjectStrict(body, .InvalidToken, "token response")
+	let accessToken = try RequireJsonString(entries, "access_token", .InvalidToken, "token response")
+	if accessToken.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'access_token' must not be empty"))
+	}
+	let tokenType = try RequireJsonString(entries, "token_type", .InvalidToken, "token response")
+	if tokenType.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'token_type' must not be empty"))
+	}
+	let refreshToken = try OptionalJsonString(entries, "refresh_token", .InvalidToken, "token response")
+	let scope = try OptionalJsonString(entries, "scope", .InvalidToken, "token response")
+	let idToken = try OptionalJsonString(entries, "id_token", .InvalidToken, "token response")
+
+	var expiresIn: I64 = 0
+	match entries.Get("expires_in") {
+		.None => {}
+		.Some(v) => match v {
+			.Int(n) => {
+				if n < 0 {
+					return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'expires_in' must be non-negative"))
+				}
+				expiresIn = n
+			}
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'expires_in' must be an integer"))
+		}
+	}
+
+	let issuedAt = if nowUnixSec < 0 { 0 } else { nowUnixSec }
+	var expiresAt: I64 = 0
+	if issuedAt > 0 && expiresIn > 0 {
+		if issuedAt <= I64_MAX_VAL - expiresIn {
+			expiresAt = issuedAt + expiresIn
+		}
+	}
+	.Ok(TokenSet{
+		accessToken: accessToken
+		tokenType: tokenType
+		expiresIn: expiresIn
+		refreshToken: refreshToken
+		scope: scope
+		idToken: idToken
+		issuedAtUnixSec: issuedAt
+		expiresAtUnixSec: expiresAt
+	})
+}
+
+fun OptionalStringArray(entries: Map[String, json.JsonValue], key: String, kind: OAuthErrorKind, what: String) -> List[String] ! OAuthError {
+	match entries.Get(key) {
+		.None => .Ok([])
+		.Some(v) => match v {
+			.Arr(items) => {
+				var out: List[String] = []
+				for item in items {
+					match item {
+						.Str(s) => out.Push(s)
+						_ => return .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' array elements must be strings"))
+					}
+				}
+				.Ok(out)
+			}
+			_ => .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' must be an array of strings"))
+		}
+	}
+}
+
+/// Parses an OIDC discovery document using default `OAuthLimits`.
+pub fun ParseDiscovery(body: String) -> OidcDiscovery ! OAuthError {
+	ParseDiscoveryWithLimits(body, OAuthLimits.Default())
+}
+
+/// Parses an OIDC discovery document with explicit response-size limits.
+///
+/// Requires non-empty `issuer`, `authorization_endpoint`, `token_endpoint`, and
+/// `jwks_uri`; all URLs must be `https://` (loopback plaintext is never accepted
+/// in discovery documents).
+pub fun ParseDiscoveryWithLimits(body: String, limits: OAuthLimits) -> OidcDiscovery ! OAuthError {
+	if limits.maxResponseBytes <= 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: maxResponseBytes must be positive"))
+	}
+	if body.Len() > limits.maxResponseBytes {
+		return .Err(OAuthError.New(.LimitExceeded, "oauth2: discovery response exceeds ${limits.maxResponseBytes} bytes"))
+	}
+	let entries = try ParseJsonObjectStrict(body, .Discovery, "discovery")
+	let issuer = try RequireJsonString(entries, "issuer", .Discovery, "discovery")
+	let authEp = try RequireJsonString(entries, "authorization_endpoint", .Discovery, "discovery")
+	let tokenEp = try RequireJsonString(entries, "token_endpoint", .Discovery, "discovery")
+	let jwksUri = try RequireJsonString(entries, "jwks_uri", .Discovery, "discovery")
+	if issuer.Len() == 0 || authEp.Len() == 0 || tokenEp.Len() == 0 || jwksUri.Len() == 0 {
+		return .Err(OAuthError.New(.Discovery, "oauth2: discovery required endpoints must not be empty"))
+	}
+	try ValidateHttpsUrl(issuer, false, "issuer")
+	try ValidateHttpsUrl(authEp, false, "authorization_endpoint")
+	try ValidateHttpsUrl(tokenEp, false, "token_endpoint")
+	try ValidateHttpsUrl(jwksUri, false, "jwks_uri")
+	let userinfo = try OptionalJsonString(entries, "userinfo_endpoint", .Discovery, "discovery")
+	if userinfo.Len() > 0 {
+		try ValidateHttpsUrl(userinfo, false, "userinfo_endpoint")
+	}
+	let endSession = try OptionalJsonString(entries, "end_session_endpoint", .Discovery, "discovery")
+	if endSession.Len() > 0 {
+		try ValidateHttpsUrl(endSession, false, "end_session_endpoint")
+	}
+	let scopes = try OptionalStringArray(entries, "scopes_supported", .Discovery, "discovery")
+	let responseTypes = try OptionalStringArray(entries, "response_types_supported", .Discovery, "discovery")
+	let authMethods = try OptionalStringArray(entries, "token_endpoint_auth_methods_supported", .Discovery, "discovery")
+	.Ok(OidcDiscovery{
+		issuer: issuer
+		authorizationEndpoint: authEp
+		tokenEndpoint: tokenEp
+		jwksUri: jwksUri
+		userinfoEndpoint: userinfo
+		endSessionEndpoint: endSession
+		scopesSupported: scopes
+		responseTypesSupported: responseTypes
+		tokenEndpointAuthMethods: authMethods
+	})
+}
+
+/// Validates that a discovery document's `issuer` exactly matches `expectedIssuer`.
+pub fun ValidateDiscoveryIssuer(disc: OidcDiscovery, expectedIssuer: String) -> Unit ! OAuthError {
+	if expectedIssuer.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected issuer must not be empty"))
+	}
+	if disc.issuer != expectedIssuer {
+		return .Err(OAuthError.New(.Discovery, "oauth2: discovery issuer mismatch"))
+	}
+	.Ok(.())
+}
+
+/// Builds the standard OIDC discovery URL `<issuer>/.well-known/openid-configuration`.
+pub fun BuildDiscoveryUrl(issuer: String) -> String ! OAuthError {
+	try ValidateHttpsUrl(issuer, false, "issuer")
+	var base = issuer
+	for base.EndsWith("/") && base.Len() > 0 {
+		base = base.Slice(0, base.Len() - 1)
+	}
+	if base.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: issuer must not be empty"))
+	}
+	.Ok(base + "/.well-known/openid-configuration")
+}

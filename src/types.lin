@@ -1,0 +1,294 @@
+//! Core configuration, token, PKCE, discovery, and OIDC option types for `oauth2`.
+
+import jwt
+
+/// Default clock-skew tolerance in seconds for `exp`/`nbf`/`iat` checks.
+pub const DEFAULT_CLOCK_SKEW_SEC: I64 = 60
+
+/// Default JWKS cache TTL in seconds.
+pub const DEFAULT_JWKS_TTL_SEC: I64 = 300
+
+/// Default minimum interval in seconds between forced JWKS refreshes (anti-stampede).
+pub const DEFAULT_MIN_REFRESH_INTERVAL_SEC: I64 = 30
+
+/// Default maximum HTTP response body size in bytes (256 KiB).
+pub const DEFAULT_MAX_RESPONSE_BYTES: I64 = 262_144
+
+/// Default maximum JWT compact token size in bytes (16 KiB).
+pub const DEFAULT_MAX_TOKEN_BYTES: I64 = 16_384
+
+/// Default maximum JWKS JSON size in bytes (256 KiB).
+pub const DEFAULT_MAX_JWKS_BYTES: I64 = 262_144
+
+/// Default maximum number of keys in a JWKS.
+pub const DEFAULT_MAX_JWKS_KEYS: I64 = 128
+
+/// Budget limits for OAuth2 HTTP responses, JWTs, JWKS parsing, and JWKS caching.
+pub struct OAuthLimits {
+	pub maxResponseBytes: I64 = 262_144
+	pub maxTokenBytes: I64 = 16_384
+	pub maxJwksBytes: I64 = 262_144
+	pub maxJwksKeys: I64 = 128
+	pub minRefreshIntervalSec: I64 = 30
+	pub jwksTtlSec: I64 = 300
+	pub clockSkewSec: I64 = 60
+}
+
+def OAuthLimits {
+	/// Returns the default limits.
+	pub fun Default() -> OAuthLimits {
+		OAuthLimits{}
+	}
+}
+
+/// OAuth 2.0 / OIDC client configuration.
+///
+/// `allowInsecureLoopback` defaults to `false`; plaintext `http://localhost` /
+/// `http://127.0.0.1` endpoints are rejected unless explicitly opted in.
+pub struct OAuthConfig {
+	pub issuer: String = ""
+	pub authorizationEndpoint: String = ""
+	pub tokenEndpoint: String = ""
+	pub jwksUri: String = ""
+	pub clientId: String = ""
+	pub clientSecret: String = ""
+	pub redirectUri: String = ""
+	pub scopes: List[String] = []
+	pub allowInsecureLoopback: Bool = false
+}
+
+def OAuthConfig {
+	/// Returns an empty configuration (all endpoints must be populated).
+	pub fun Default() -> OAuthConfig {
+		OAuthConfig{}
+	}
+
+	/// Creates a configuration with the core endpoints and client identity.
+	pub fun New(issuer: String, authorizationEndpoint: String, tokenEndpoint: String, jwksUri: String, clientId: String, redirectUri: String) -> OAuthConfig {
+		OAuthConfig{
+			issuer: issuer
+			authorizationEndpoint: authorizationEndpoint
+			tokenEndpoint: tokenEndpoint
+			jwksUri: jwksUri
+			clientId: clientId
+			redirectUri: redirectUri
+		}
+	}
+
+	/// Returns a copy with `clientSecret` set.
+	pub fun WithClientSecret(self, clientSecret: String) -> OAuthConfig {
+		var next = self
+		next.clientSecret = clientSecret
+		next
+	}
+
+	/// Returns a copy with `scopes` set.
+	pub fun WithScopes(self, scopes: List[String]) -> OAuthConfig {
+		var next = self
+		next.scopes = scopes
+		next
+	}
+
+	/// Returns a copy with `allowInsecureLoopback` set.
+	pub fun WithAllowInsecureLoopback(self, allow: Bool) -> OAuthConfig {
+		var next = self
+		next.allowInsecureLoopback = allow
+		next
+	}
+
+	/// Returns the space-delimited OAuth `scope` string.
+	pub fun ScopeString(self) -> String {
+		var sb = StringBuilder.New()
+		var first = true
+		for s in self.scopes {
+			if !first {
+				sb.Append(" ")
+			}
+			first = false
+			sb.Append(s)
+		}
+		sb.Build()
+	}
+}
+
+/// Result of a successful token-endpoint exchange.
+pub struct TokenSet {
+	pub accessToken: String = ""
+	pub tokenType: String = ""
+	pub expiresIn: I64 = 0
+	pub refreshToken: String = ""
+	pub scope: String = ""
+	pub idToken: String = ""
+	pub issuedAtUnixSec: I64 = 0
+	pub expiresAtUnixSec: I64 = 0
+}
+
+def TokenSet {
+	/// Returns `true` when an `expires_in` was provided and `nowUnixSec` is at/after expiry.
+	pub fun IsExpiredAt(self, nowUnixSec: I64) -> Bool {
+		if self.expiresAtUnixSec <= 0 { return false }
+		nowUnixSec >= self.expiresAtUnixSec
+	}
+
+	/// Returns `true` when a refresh token is present.
+	pub fun HasRefreshToken(self) -> Bool {
+		self.refreshToken.Len() > 0
+	}
+
+	/// Returns the HTTP `Authorization` header value (`Bearer <access_token>`).
+	pub fun BearerHeader(self) -> String {
+		"Bearer " + self.accessToken
+	}
+}
+
+/// PKCE verifier/challenge pair (always S256).
+pub struct PkcePair {
+	pub verifier: String = ""
+	pub challenge: String = ""
+	pub method: String = "S256"
+}
+
+/// RFC 8628 device authorization response.
+pub struct DeviceAuthorization {
+	pub deviceCode: String = ""
+	pub userCode: String = ""
+	pub verificationUri: String = ""
+	pub verificationUriComplete: String = ""
+	pub expiresIn: I64 = 0
+	pub interval: I64 = 5
+}
+
+/// OIDC Provider Metadata (discovery document).
+pub struct OidcDiscovery {
+	pub issuer: String = ""
+	pub authorizationEndpoint: String = ""
+	pub tokenEndpoint: String = ""
+	pub jwksUri: String = ""
+	pub userinfoEndpoint: String = ""
+	pub endSessionEndpoint: String = ""
+	pub scopesSupported: List[String] = []
+	pub responseTypesSupported: List[String] = []
+	pub tokenEndpointAuthMethods: List[String] = []
+}
+
+/// Options for `VerifyOidcIdToken`.
+///
+/// `allowedAlgs` defaults to the standard asymmetric ID-token algorithms.
+pub struct OidcVerifyOptions {
+	pub issuer: String = ""
+	pub clientId: String = ""
+	pub nonce: String = ""
+	pub accessToken: String = ""
+	pub clockSkewSec: I64 = 60
+	pub allowedAlgs: List[jwt.JwsAlg] = [.RS256, .RS384, .RS512, .PS256, .PS384, .PS512, .ES256, .EdDSA]
+	pub maxTokenBytes: I64 = 16_384
+	pub maxJwksBytes: I64 = 262_144
+	pub maxJwksKeys: I64 = 128
+}
+
+def OidcVerifyOptions {
+	/// Returns default options (asymmetric algorithms, 60s clock skew, 16 KiB token limit).
+	pub fun Default() -> OidcVerifyOptions {
+		OidcVerifyOptions{}
+	}
+
+	/// Creates options requiring exact `issuer`, `clientId`, and `nonce`.
+	pub fun New(issuer: String, clientId: String, nonce: String) -> OidcVerifyOptions {
+		OidcVerifyOptions{ issuer: issuer; clientId: clientId; nonce: nonce }
+	}
+
+	/// Returns a copy with `accessToken` set for `at_hash` verification.
+	pub fun WithAccessToken(self, accessToken: String) -> OidcVerifyOptions {
+		var next = self
+		next.accessToken = accessToken
+		next
+	}
+
+	/// Returns a copy with `clockSkewSec` set.
+	pub fun WithClockSkewSec(self, clockSkewSec: I64) -> OidcVerifyOptions {
+		var next = self
+		next.clockSkewSec = clockSkewSec
+		next
+	}
+
+	/// Returns a copy with `allowedAlgs` set.
+	pub fun WithAllowedAlgs(self, allowedAlgs: List[jwt.JwsAlg]) -> OidcVerifyOptions {
+		var next = self
+		next.allowedAlgs = allowedAlgs
+		next
+	}
+}
+
+/// Verified OIDC ID token claims plus typed convenience fields.
+pub struct OidcClaims {
+	pub iss: String = ""
+	pub sub: String = ""
+	pub aud: List[String] = []
+	pub exp: I64 = 0
+	pub iat: I64 = 0
+	pub nbf: I64 = 0
+	pub nonce: String = ""
+	pub azp: String = ""
+	pub atHash: String = ""
+	pub claims: jwt.Claims = jwt.Claims.New()
+	pub header: jwt.JwsHeader = jwt.JwsHeader{}
+}
+
+/// Parameters for `BuildTokenRequestForm`.
+pub struct TokenRequest {
+	pub grantType: String = ""
+	pub clientId: String = ""
+	pub clientSecret: String = ""
+	pub code: String = ""
+	pub redirectUri: String = ""
+	pub codeVerifier: String = ""
+	pub refreshToken: String = ""
+	pub deviceCode: String = ""
+	pub scope: String = ""
+	pub audience: String = ""
+}
+
+def TokenRequest {
+	/// Creates a `TokenRequest` for `grantType`.
+	pub fun New(grantType: String) -> TokenRequest {
+		TokenRequest{ grantType: grantType }
+	}
+
+	/// Returns a copy with client credentials set.
+	pub fun WithClient(self, clientId: String, clientSecret: String) -> TokenRequest {
+		var next = self
+		next.clientId = clientId
+		next.clientSecret = clientSecret
+		next
+	}
+
+	/// Returns a copy with authorization-code + PKCE fields set.
+	pub fun WithAuthorizationCode(self, code: String, redirectUri: String, codeVerifier: String) -> TokenRequest {
+		var next = self
+		next.code = code
+		next.redirectUri = redirectUri
+		next.codeVerifier = codeVerifier
+		next
+	}
+
+	/// Returns a copy with `refreshToken` set.
+	pub fun WithRefreshToken(self, refreshToken: String) -> TokenRequest {
+		var next = self
+		next.refreshToken = refreshToken
+		next
+	}
+
+	/// Returns a copy with `deviceCode` set.
+	pub fun WithDeviceCode(self, deviceCode: String) -> TokenRequest {
+		var next = self
+		next.deviceCode = deviceCode
+		next
+	}
+
+	/// Returns a copy with `scope` set.
+	pub fun WithScope(self, scope: String) -> TokenRequest {
+		var next = self
+		next.scope = scope
+		next
+	}
+}

@@ -1,0 +1,268 @@
+@file:When(BuildTarget.IS_TEST)
+
+import jwt
+import std.testing
+
+@Test
+fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
+	let seed1 = OAuthTestEdSeed1(t)
+	let seed2 = OAuthTestEdSeed2(t)
+	let jwks = match jwt.ParseJwkSet(OAuthTestJwks("ed-1", TEST_ED_X1, "ed-2", TEST_ED_X2)) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let opts = OAuthTestOidcOpts()
+	let token = OAuthTestEdToken(t, seed1, OAuthTestClaims(), "ed-1")
+	match VerifyOidcIdToken(token, jwks, opts, 1950000000) {
+		.Ok(c) => {
+			t.Equal(c.iss, "https://issuer.example")
+			t.Equal(c.sub, "user-1")
+			t.Equal(c.aud.Len(), 2)
+			t.Equal(c.nonce, "nonce-xyz")
+			t.Equal(c.azp, "client-1")
+			t.Equal(c.exp, 2000000000)
+			t.Equal(c.iat, 1900000000)
+			t.Equal(c.header.kid, "ed-1")
+			t.Equal(c.header.alg.ToString(), "EdDSA")
+		}
+		.Err(e) => t.Fail("VerifyOidcIdToken failed: " + e.ToString())
+	}
+
+	// RS256 static token with at_hash and multi-aud azp.
+	let rsaOpts = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		nonce: "nonce-rsa-1"
+		accessToken: "access-token-rsa-1"
+		clockSkewSec: 60
+	}
+	match VerifyOidcIdToken(TEST_RSA_TOKEN_RS256, jwks, rsaOpts, 1950000000) {
+		.Ok(c) => {
+			t.Equal(c.sub, "rsa-user-1")
+			t.Equal(c.atHash, TEST_AT_HASH)
+			t.Equal(c.azp, "client-1")
+			t.Equal(c.nonce, "nonce-rsa-1")
+		}
+		.Err(e) => t.Fail("RS256 OIDC token failed: " + e.ToString())
+	}
+
+	// at_hash mismatch and at_hash with missing access token must reject.
+	let badAtHashOpts = rsaOpts.WithAccessToken("wrong-access-token")
+	if let .Ok(_) = VerifyOidcIdToken(TEST_RSA_TOKEN_RS256, jwks, badAtHashOpts, 1950000000) {
+		t.Fail("at_hash mismatch must be rejected")
+	}
+	let noAccessOpts = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		nonce: "nonce-rsa-1"
+		clockSkewSec: 60
+	}
+	if let .Ok(_) = VerifyOidcIdToken(TEST_RSA_TOKEN_RS256, jwks, noAccessOpts, 1950000000) {
+		t.Fail("at_hash present without accessToken must be rejected")
+	}
+	t.Assert(ComputeAtHash(.RS256, "access-token-rsa-1") == TEST_AT_HASH, "ComputeAtHash RS256 vector mismatch")
+	t.Assert(ComputeAtHash(.EdDSA, "abc").Len() == 43, "ComputeAtHash EdDSA must produce 43 chars")
+
+	// Nonce tamper / mismatch.
+	let wrongNonceOpts = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		nonce: "nonce-other"
+		clockSkewSec: 60
+	}
+	if let .Ok(_) = VerifyOidcIdToken(token, jwks, wrongNonceOpts, 1950000000) {
+		t.Fail("nonce mismatch must be rejected")
+	}
+
+	// Single audience without azp passes; multi-aud without azp rejects; azp mismatch rejects.
+	let singleClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let singleTok = OAuthTestEdToken(t, seed1, singleClaims, "ed-1")
+	let singleOpts = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		nonce: "nonce-xyz"
+		clockSkewSec: 60
+	}
+	match VerifyOidcIdToken(singleTok, jwks, singleOpts, 1950000000) {
+		.Ok(c) => t.Equal(c.aud.Len(), 1)
+		.Err(e) => t.Fail("single-audience ID token without azp should pass: " + e.ToString())
+	}
+	let multiNoAzpClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1", "api-2"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let multiNoAzpTok = OAuthTestEdToken(t, seed1, multiNoAzpClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(multiNoAzpTok, jwks, opts, 1950000000) {
+		t.Fail("multi-audience ID token without azp must be rejected")
+	}
+	let badAzpClaims = OAuthTestClaims().WithStr("azp", "other-client")
+	let badAzpTok = OAuthTestEdToken(t, seed1, badAzpClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(badAzpTok, jwks, opts, 1950000000) {
+		t.Fail("azp mismatch must be rejected")
+	}
+	let singleBadAzpClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz").WithStr("azp", "other-client")
+	let singleBadAzpTok = OAuthTestEdToken(t, seed1, singleBadAzpClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(singleBadAzpTok, jwks, singleOpts, 1950000000) {
+		t.Fail("single-audience azp mismatch must be rejected")
+	}
+
+	// iss / aud / exp / nbf / iat checks.
+	let wrongIssClaims = jwt.Claims{
+		iss: "https://evil.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let wrongIssTok = OAuthTestEdToken(t, seed1, wrongIssClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(wrongIssTok, jwks, singleOpts, 1950000000) {
+		t.Fail("issuer mismatch must be rejected")
+	}
+	let wrongAudClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["other-client"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let wrongAudTok = OAuthTestEdToken(t, seed1, wrongAudClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(wrongAudTok, jwks, singleOpts, 1950000000) {
+		t.Fail("audience mismatch must be rejected")
+	}
+	// Expired at exp + skew (2000000000 + 60).
+	if let .Ok(_) = VerifyOidcIdToken(singleTok, jwks, singleOpts, 2000000060) {
+		t.Fail("expired ID token must be rejected at exp+skew")
+	}
+	match VerifyOidcIdToken(singleTok, jwks, singleOpts, 2000000059) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("ID token just before exp+skew should pass: " + e.ToString())
+	}
+	// iat in future beyond skew (1900000000 + 60).
+	if let .Ok(_) = VerifyOidcIdToken(singleTok, jwks, singleOpts, 1899999939) {
+		t.Fail("iat in future beyond skew must be rejected")
+	}
+	match VerifyOidcIdToken(singleTok, jwks, singleOpts, 1899999940) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("iat exactly at now+skew should pass: " + e.ToString())
+	}
+	let nbfFutureClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		exp: 2000000000
+		nbf: 1900000100
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let nbfFutureTok = OAuthTestEdToken(t, seed1, nbfFutureClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(nbfFutureTok, jwks, singleOpts, 1900000000) {
+		t.Fail("future nbf must be rejected")
+	}
+	// Missing required claims.
+	let missingIatClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		exp: 2000000000
+	}.WithStr("nonce", "nonce-xyz")
+	let missingIatTok = OAuthTestEdToken(t, seed1, missingIatClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(missingIatTok, jwks, singleOpts, 1950000000) {
+		t.Fail("ID token missing iat must be rejected")
+	}
+	let missingExpClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let missingExpTok = OAuthTestEdToken(t, seed1, missingExpClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(missingExpTok, jwks, singleOpts, 1950000000) {
+		t.Fail("ID token missing exp must be rejected")
+	}
+	let missingSubClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		aud: ["client-1"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-xyz")
+	let missingSubTok = OAuthTestEdToken(t, seed1, missingSubClaims, "ed-1")
+	if let .Ok(_) = VerifyOidcIdToken(missingSubTok, jwks, singleOpts, 1950000000) {
+		t.Fail("ID token missing sub must be rejected")
+	}
+
+	// Signature bitflip, unknown kid, alg none, HS256-with-RSA confusion.
+	let flipped = OAuthTestFlipSigBit(token, 5)
+	if let .Ok(_) = VerifyOidcIdToken(flipped, jwks, opts, 1950000000) {
+		t.Fail("1-bit signature flip must be rejected")
+	}
+	let unknownKidTok = OAuthTestEdToken(t, seed1, OAuthTestClaims(), "unknown-kid")
+	if let .Ok(_) = VerifyOidcIdToken(unknownKidTok, jwks, opts, 1950000000) {
+		t.Fail("unknown kid must be rejected")
+	}
+	let noneHeader = jwt.Base64UrlEncode("{\"alg\":\"none\",\"typ\":\"JWT\"}")
+	let payload = jwt.Base64UrlEncode("{\"iss\":\"https://issuer.example\",\"sub\":\"u\",\"aud\":\"client-1\",\"exp\":2000000000,\"iat\":1900000000}")
+	let noneTok = "${noneHeader}.${payload}."
+	if let .Ok(_) = VerifyOidcIdToken(noneTok, jwks, opts, 1950000000) {
+		t.Fail("alg none must be rejected")
+	}
+	let rsaN = match jwt.Base64UrlDecodeBytes(TEST_RSA_N_B64) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let confusionClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["client-1"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-rsa-1")
+	let confusionTok = jwt.SignWithHeader(jwt.Header.WithKid(.HS256, "rsa-1"), confusionClaims, rsaN)
+	let confusionOpts = rsaOpts.WithAllowedAlgs([.HS256, .RS256])
+	if let .Ok(_) = VerifyOidcIdToken(confusionTok, jwks, confusionOpts, 1950000000) {
+		t.Fail("HS256-with-RSA-public-key confusion must be rejected")
+	}
+
+	// allowedAlgs empty must be rejected.
+	let emptyAlgsOpts = singleOpts.WithAllowedAlgs([])
+	if let .Ok(_) = VerifyOidcIdToken(singleTok, jwks, emptyAlgsOpts, 1950000000) {
+		t.Fail("empty allowedAlgs must be rejected")
+	}
+
+	// Cached verification path: cache starts with ed-1; rotation token ed-2 triggers refresh.
+	let jwks1 = match jwt.ParseJwkSet(OAuthTestEdJwks("ed-1", TEST_ED_X1)) {
+		.Ok(s) => s
+		.Err(_) => jwt.JwkSet.New()
+	}
+	let jwksBoth = match jwt.ParseJwkSet(OAuthTestJwks("ed-1", TEST_ED_X1, "ed-2", TEST_ED_X2)) {
+		.Ok(s) => s
+		.Err(_) => jwt.JwkSet.New()
+	}
+	let fetcher: () -> jwt.JwkSet ! OAuthError = () => { .Ok(jwksBoth) }
+	let cache = JwksCache.NewAt(jwks1, JwksCacheOptions{ ttlSec: 300; minRefreshIntervalSec: 30 }, 1900000000)
+	let token2 = OAuthTestEdToken(t, seed2, OAuthTestClaims(), "ed-2")
+	match VerifyOidcIdTokenWithCache(token2, cache, opts, 1950000000, fetcher) {
+		.Ok(c) => t.Equal(c.sub, "user-1")
+		.Err(e) => t.Fail("cached OIDC rotation verification failed: " + e.ToString())
+	}
+	t.Assert(cache.RefreshCount() <= 1, "cache should refresh at most once for one kid rotation")
+}

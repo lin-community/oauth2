@@ -1,0 +1,84 @@
+//! Structured error model for the `oauth2` package.
+
+/// Classification of OAuth 2.0 / OIDC errors.
+pub enum OAuthErrorKind {
+	InvalidConfig
+	InvalidState
+	InvalidToken
+	TokenEndpoint
+	Discovery
+	Jwks
+	Network
+	LimitExceeded
+	SecurityViolation
+}
+
+/// Structured error returned by all fallible `oauth2` APIs.
+pub struct OAuthError {
+	pub kind: OAuthErrorKind
+	pub message: String
+	pub oauthError: String = ""
+	pub statusCode: I64 = 0
+}
+
+def OAuthError {
+	/// Creates a new `OAuthError` with `kind` and `message`.
+	pub fun New(kind: OAuthErrorKind, message: String) -> OAuthError {
+		OAuthError{
+			kind: kind
+			message: message
+			oauthError: ""
+			statusCode: 0
+		}
+	}
+
+	/// Creates a token-endpoint error carrying the RFC 6749 `error` code and HTTP status.
+	pub fun TokenEndpoint(message: String, oauthError: String, statusCode: I64) -> OAuthError {
+		OAuthError{
+			kind: .TokenEndpoint
+			message: message
+			oauthError: oauthError
+			statusCode: statusCode
+		}
+	}
+
+	/// Returns the canonical name of this error's kind.
+	pub fun KindName(self) -> String {
+		match self.kind {
+			.InvalidConfig => "InvalidConfig"
+			.InvalidState => "InvalidState"
+			.InvalidToken => "InvalidToken"
+			.TokenEndpoint => "TokenEndpoint"
+			.Discovery => "Discovery"
+			.Jwks => "Jwks"
+			.Network => "Network"
+			.LimitExceeded => "LimitExceeded"
+			.SecurityViolation => "SecurityViolation"
+		}
+	}
+
+	/// Returns the RFC 6749 token-endpoint `error` code, or `""` when not applicable.
+	pub fun Code(self) -> String {
+		self.oauthError
+	}
+
+	/// Returns `true` for transient token-endpoint errors that callers may retry later.
+	pub fun IsRetryable(self) -> Bool {
+		if self.kind == .Network { return true }
+		if self.kind == .TokenEndpoint {
+			if self.oauthError == "slow_down" { return true }
+			if self.oauthError == "authorization_pending" { return true }
+			if self.oauthError == "temporarily_unavailable" { return true }
+		}
+		false
+	}
+}
+
+def OAuthError: ToString {
+	/// Formats as `"oauth2 [<Kind>]: <message>"` plus an optional `[<oauthError>]` suffix.
+	pub fun ToString(self) -> String {
+		let base = "oauth2 [" + self.KindName() + "]: " + self.message
+		if self.oauthError.Len() > 0 { return base + " (" + self.oauthError + ")" }
+		base
+	}
+}

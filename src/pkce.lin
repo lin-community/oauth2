@@ -1,0 +1,171 @@
+//! Pure Sans-IO PKCE S256 (RFC 7636), CSPRNG state/nonce generation, and constant-time comparison.
+
+import std.encoding
+import std.hash
+import std.rand
+
+/// Compares two strings in constant time with respect to their contents.
+///
+/// Length mismatch returns `false` immediately (lengths are public); equal-length
+/// inputs always scan every byte without early exit.
+pub fun ConstantTimeEqual(a: String, b: String) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var diff: U8 = 0 as U8
+	var i: I64 = 0
+	for i < a.Len() {
+		diff = diff | a.ByteAt(i) ^ b.ByteAt(i)
+		i += 1
+	}
+	diff == 0 as U8
+}
+
+/// Verifies the OAuth2 callback `state` against `expectedState` in constant time.
+///
+/// Rejects empty expected/received states with `InvalidState`/`InvalidConfig`.
+pub fun VerifyCallbackState(expectedState: String, receivedState: String) -> Unit ! OAuthError {
+	if expectedState.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected state must not be empty"))
+	}
+	if receivedState.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidState, "oauth2: callback state is missing"))
+	}
+	if !ConstantTimeEqual(expectedState, receivedState) {
+		return .Err(OAuthError.New(.InvalidState, "oauth2: callback state mismatch"))
+	}
+	.Ok(.())
+}
+
+/// Verifies the OIDC `nonce` claim against the expected nonce in constant time.
+pub fun VerifyNonce(expectedNonce: String, receivedNonce: String) -> Unit ! OAuthError {
+	if expectedNonce.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected nonce must not be empty"))
+	}
+	if receivedNonce.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token nonce is missing"))
+	}
+	if !ConstantTimeEqual(expectedNonce, receivedNonce) {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token nonce mismatch"))
+	}
+	.Ok(.())
+}
+
+fun IsPkceUnreserved(b: U8) -> Bool {
+	if b >= b'A' && b <= b'Z' { return true }
+	if b >= b'a' && b <= b'z' { return true }
+	if b >= b'0' && b <= b'9' { return true }
+	b == b'-' || b == b'.' || b == b'_' || b == b'~'
+}
+
+/// Returns `true` when `verifier` is a valid RFC 7636 PKCE code verifier
+/// (43..128 characters from `[A-Za-z0-9-._~]`).
+pub fun IsValidPkceVerifier(verifier: String) -> Bool {
+	if verifier.Len() < 43 || verifier.Len() > 128 { return false }
+	var i: I64 = 0
+	for i < verifier.Len() {
+		if !IsPkceUnreserved(verifier.ByteAt(i)) { return false }
+		i += 1
+	}
+	true
+}
+
+/// Returns `true` when `challenge` is a 43-character unpadded Base64URL S256 challenge.
+pub fun IsValidPkceS256Challenge(challenge: String) -> Bool {
+	if challenge.Len() != 43 { return false }
+	var i: I64 = 0
+	for i < challenge.Len() {
+		let b = challenge.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			i += 1
+			continue
+		}
+		if b >= b'a' && b <= b'z' {
+			i += 1
+			continue
+		}
+		if b >= b'0' && b <= b'9' {
+			i += 1
+			continue
+		}
+		if b == b'-' || b == b'_' {
+			i += 1
+			continue
+		}
+		return false
+	}
+	true
+}
+
+fun PkceFromRandom32(random32: List[U8]) -> PkcePair ! OAuthError {
+	if random32.Len() != 32 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: PKCE entropy must be exactly 32 bytes"))
+	}
+	let verifier = encoding.Base64UrlEncode(random32.AsSlice())
+	let digest = hash.Sha256(verifier.Bytes())
+	let challenge = encoding.Base64UrlEncode(digest.AsSlice())
+	.Ok(PkcePair{ verifier: verifier; challenge: challenge; method: "S256" })
+}
+
+/// Generates a PKCE S256 verifier/challenge pair from OS CSPRNG (32 bytes).
+///
+/// Only `S256` is produced; the downgraded `plain` method is never offered.
+pub fun GeneratePkceS256() -> PkcePair ! OAuthError {
+	match rand.RandomBytes(32) {
+		.Ok(bytes) => PkceFromRandom32(bytes)
+		.Err(e) => .Err(OAuthError.New(.Network, "oauth2: CSPRNG failed: " + e.message))
+	}
+}
+
+/// Deterministic PKCE S256 generator from explicit 32-byte entropy (for tests/replay).
+pub fun GeneratePkceS256WithBytes(random32: List[U8]) -> PkcePair ! OAuthError {
+	PkceFromRandom32(random32)
+}
+
+/// Deterministic PKCE S256 generator from an injected `rand.Rng` (P7 injection).
+pub fun GeneratePkceS256WithRng(var rng: rand.Rng) -> PkcePair ! OAuthError {
+	let bytes: List[U8] = []
+	var i: I64 = 0
+	for i < 4 {
+		let word = rng.NextU64()
+		var j: I64 = 0
+		for j < 8 {
+			bytes.Push((word >> (j * 8) as U64 & 0xFF as U64) as U8)
+			j += 1
+		}
+		i += 1
+	}
+	PkceFromRandom32(bytes)
+}
+
+/// Generates a 256-bit Base64URL random token (43 characters) from OS CSPRNG.
+pub fun GenerateRandomToken() -> String ! OAuthError {
+	match rand.RandomBytes(32) {
+		.Ok(bytes) => .Ok(encoding.Base64UrlEncode(bytes.AsSlice()))
+		.Err(e) => .Err(OAuthError.New(.Network, "oauth2: CSPRNG failed: " + e.message))
+	}
+}
+
+/// Generates a 256-bit Base64URL OAuth2 `state` value.
+pub fun GenerateState() -> String ! OAuthError {
+	GenerateRandomToken()
+}
+
+/// Generates a 256-bit Base64URL OIDC `nonce` value.
+pub fun GenerateNonce() -> String ! OAuthError {
+	GenerateRandomToken()
+}
+
+/// Deterministic `state` generator from explicit 32-byte entropy.
+pub fun GenerateStateWithBytes(random32: List[U8]) -> String ! OAuthError {
+	if random32.Len() != 32 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state entropy must be exactly 32 bytes"))
+	}
+	.Ok(encoding.Base64UrlEncode(random32.AsSlice()))
+}
+
+/// Deterministic `nonce` generator from explicit 32-byte entropy.
+pub fun GenerateNonceWithBytes(random32: List[U8]) -> String ! OAuthError {
+	if random32.Len() != 32 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: nonce entropy must be exactly 32 bytes"))
+	}
+	.Ok(encoding.Base64UrlEncode(random32.AsSlice()))
+}

@@ -1,0 +1,244 @@
+@file:When(BuildTarget.IS_TEST)
+
+import jwt
+import std.encoding
+import std.testing
+
+const STRESS_ED_SEED1_HEX: String = "0101010101010101010101010101010101010101010101010101010101010101"
+const STRESS_ED_SEED2_HEX: String = "0202020202020202020202020202020202020202020202020202020202020202"
+const STRESS_ED_X1: String = "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+const STRESS_ED_X2: String = "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+const STRESS_RSA_N_B64: String = "zR_G3Wfz-t9qe_MMYhyWASROlDvGu3gmUi_MiZXc6Q4VixoIoSJ3ObXQXBqUiAAaI3YNn40VGj2Iny-0HraFOaMNVV1DAJWitUrTVVw-fZ9d13IZw8_We8BF3w4uq80Jfi3G6UhC1Mx6O_3UeVBHgv9NmM0JrL_BBjA6phTGv_IpIH_4Bu9bf_fKgVvTJItZTq-VIerIDL3NYfJNxUxUPYX05UlHu6pd7xCEVBBH_gRXHLxzParcPqVARwvQi7U9AvvBzxSyKmiid4Ub7DoyDDrWZ5Ve3FR_bVpbbtme-ZCGjE8F4934IlQvzw3UTn4BlvS4_aW313g5twzCd1eVPw"
+const STRESS_RSA_E_B64: String = "AQAB"
+const STRESS_RSA_TOKEN_RS256: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdF9oYXNoIjoiMEdFcUhnaml5bzY5UHlfaUNaYW42dyIsImF1ZCI6WyJjbGllbnQtMSIsImFwaS0yIl0sImF6cCI6ImNsaWVudC0xIiwiZXhwIjoyMDAwMDAwMDAwLCJpYXQiOjE5MDAwMDAwMDAsImlzcyI6Imh0dHBzOi8vaXNzdWVyLmV4YW1wbGUiLCJuYmYiOjE5MDAwMDAwMDAsIm5vbmNlIjoibm9uY2UtcnNhLTEiLCJzdWIiOiJyc2EtdXNlci0xIn0.PKbkEretLiVTT0EPRJOBx1tP5FYYDZL6WmyvX6DzIy59K-4BFJG78p_GDe4M95JWr_7oFDV6DSFrbLFAjjc90oE5wRdWasctqDvSy46WTAVt_fO08DCOBgJ85HDCfgcGMe4ppWszuHfSrSMPWTcDu3pU9SdcWHytJOlV_HFbZNBDwMLlCqczKGqM-6ya5XNtcTbxae5x26ibgvXLkAd5IFoo0Aggf84uGlIcSvyv4CZgYeyZwuTsu1RkRMoGGhsS87DmS41zVSASUT5P4WTann2ZS0NjrlF3_YFVyyo-gfw2lEiET__0e55jbBvBToyBiu6k2B6dRQd2ACwnd9H-7Q"
+
+fun StressHex(t: ^testing.Test, hex: String) -> List[U8] {
+	match encoding.HexDecode(hex) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			[]
+		}
+	}
+}
+
+fun StressEdClaims(kidNonce: String) -> jwt.Claims {
+	jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "stress-user"
+		aud: ["client-1", "api-2"]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+	}.WithStr("nonce", kidNonce).WithStr("azp", "client-1")
+}
+
+fun StressJwks2(kid1: String, kid2: String) -> String {
+	"{\"keys\":[" + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid1 + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X1 + "\"}," + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid2 + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X2 + "\"}" + "]}"
+}
+
+fun StressJwksEdRsa() -> String {
+	"{\"keys\":[" + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X1 + "\"}," + "{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"use\":\"sig\",\"n\":\"" + STRESS_RSA_N_B64 + "\",\"e\":\"" + STRESS_RSA_E_B64 + "\"}" + "]}"
+}
+
+fun StressFlipSig(token: String, pos: I64) -> String {
+	var dot1: I64 = -1
+	var dot2: I64 = -1
+	var i: I64 = 0
+	for i < token.Len() {
+		if token.ByteAt(i) == b'.' {
+			if dot1 < 0 {
+				dot1 = i
+			} else if dot2 < 0 {
+				dot2 = i
+			}
+		}
+		i += 1
+	}
+	if dot1 < 0 || dot2 < 0 { return token }
+	let h = token.Slice(0, dot1)
+	let p = token.Slice(dot1 + 1, dot2)
+	let sig = match jwt.Base64UrlDecodeBytes(token.Slice(dot2 + 1, token.Len())) {
+		.Ok(b) => b
+		.Err(_) => {
+			let e: List[U8] = []
+			e
+		}
+	}
+	if sig.Len() == 0 { return token }
+	let idx = if pos < sig.Len() { pos } else { sig.Len() - 1 }
+	sig.Set(idx, sig[idx] ^ 1 as U8)
+	"${h}.${p}.${jwt.Base64UrlEncodeBytes(sig)}"
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestStressJwksCacheConcurrentLookupAndRotation(t: ^testing.Test) {
+	let seed1 = StressHex(t, STRESS_ED_SEED1_HEX)
+	let seed2 = StressHex(t, STRESS_ED_SEED2_HEX)
+	let jwksInitial = match jwt.ParseJwkSet(StressJwks2("k1", "k2")) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	// Start with only k1 to force a real rotation refresh when k2 appears.
+	let jwksK1Only = match jwt.ParseJwkSet("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X1 + "\"}]}") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let claims1 = StressEdClaims("nonce-k1")
+	let claims2 = StressEdClaims("nonce-k2")
+	let tok1 = match jwt.SignEdDsa(claims1, seed1, "k1") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let tok2 = match jwt.SignEdDsa(claims2, seed2, "k2") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	// Use options without a nonce so both k1/k2 rotation tokens validate while the cache rotates.
+	let optsNoNonce = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		clockSkewSec: 60
+	}
+	let cache = JwksCache.NewAt(jwksK1Only, JwksCacheOptions{ ttlSec: 300; minRefreshIntervalSec: 30 }, 1900000000)
+	let fetcher: () -> jwt.JwkSet ! OAuthError = () => { .Ok(jwksInitial) }
+
+	let workers = 8
+	let perWorker = 200
+	let tasks: List[Task[I64]] = []
+	var w: I64 = 0
+	for w < workers {
+		let c = cache
+		let t1 = tok1
+		let t2 = tok2
+		let f = fetcher
+		let o = optsNoNonce
+		tasks.Push(spawn {
+			var failures: I64 = 0
+			var i: I64 = 0
+			for i < perWorker {
+				let tok = if i < 100 { t1 } else { t2 }
+				match VerifyOidcIdTokenWithCache(tok, c, o, 1950000000, f) {
+					.Ok(_) => {}
+					.Err(_) => {
+						failures += 1
+					}
+				}
+				i += 1
+			}
+			failures
+		})
+		w += 1
+	}
+	var totalFailures: I64 = 0
+	for task in tasks {
+		totalFailures += task.Join()
+	}
+	t.Equal(totalFailures, 0)
+	t.Assert(cache.RefreshCount() >= 1, "rotation must trigger at least one JWKS refresh")
+	t.Assert(cache.RefreshCount() <= 2, "JWKS refresh count must be rate-limited to <= 2")
+}
+
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-063 (sequential batch avoids second-spawn --race false positive).
+@Test
+fun TestStressJwtEdDsaAndRs256VerifyBatch(t: ^testing.Test) {
+	let seed1 = StressHex(t, STRESS_ED_SEED1_HEX)
+	let jwks = match jwt.ParseJwkSet(StressJwksEdRsa()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let edClaims = jwt.Claims{
+		iss: "https://issuer.example"
+		sub: "ed-batch-user"
+		aud: ["client-1", "api-2"]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+	}.WithStr("nonce", "nonce-ed-1").WithStr("azp", "client-1")
+	let edToken = match jwt.SignEdDsa(edClaims, seed1, "ed-1") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let edBad = StressFlipSig(edToken, 7)
+	let edOpts = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		nonce: "nonce-ed-1"
+		clockSkewSec: 60
+	}
+	let rsaOpts = OidcVerifyOptions{
+		issuer: "https://issuer.example"
+		clientId: "client-1"
+		nonce: "nonce-rsa-1"
+		accessToken: "access-token-rsa-1"
+		clockSkewSec: 60
+	}
+	let rsaBad = StressFlipSig(STRESS_RSA_TOKEN_RS256, 3)
+
+	// 500 EdDSA verifications: 400 valid + 100 tampered.
+	var edValid: I64 = 0
+	var edRejected: I64 = 0
+	var i: I64 = 0
+	for i < 500 {
+		let tamper = i % 5 == 0
+		let tok = if tamper { edBad } else { edToken }
+		match VerifyOidcIdToken(tok, jwks, edOpts, 1950000000) {
+			.Ok(c) => {
+				if !tamper && c.sub == "ed-batch-user" {
+					edValid += 1
+				}
+			}
+			.Err(_) => {
+				if tamper {
+					edRejected += 1
+				}
+			}
+		}
+		i += 1
+	}
+	t.Equal(edValid, 400)
+	t.Equal(edRejected, 100)
+
+	// 100 RS256 verifications: 80 valid + 20 tampered.
+	var rsaValid: I64 = 0
+	var rsaRejected: I64 = 0
+	var j: I64 = 0
+	for j < 100 {
+		let tamper = j % 5 == 0
+		let tok = if tamper { rsaBad } else { STRESS_RSA_TOKEN_RS256 }
+		match VerifyOidcIdToken(tok, jwks, rsaOpts, 1950000000) {
+			.Ok(c) => {
+				if !tamper && c.sub == "rsa-user-1" {
+					rsaValid += 1
+				}
+			}
+			.Err(_) => {
+				if tamper {
+					rsaRejected += 1
+				}
+			}
+		}
+		j += 1
+	}
+	t.Equal(rsaValid, 80)
+	t.Equal(rsaRejected, 20)
+}

@@ -1,0 +1,240 @@
+//! Thin HTTPS transport client for OAuth 2.0 / OIDC endpoints.
+//!
+//! Built on `lin-community/tls` (`tls.HttpsRequestWithLimits`) with:
+//! - TLS certificate + hostname verification enabled by default;
+//! - strict `https://` endpoint enforcement (opt-in loopback plaintext only);
+//! - redirects rejected on token, discovery, and JWKS endpoints;
+//! - hard 256 KiB response body cap and 16 KiB token cap.
+
+@file:When(BuildTarget.HAS_NET)
+
+import jwt
+import tls
+
+/// HTTPS OAuth 2.0 / OIDC client.
+pub struct OAuthClient {
+	cfg: OAuthConfig
+	tlsConfig: tls.TlsClientConfig
+	limits: OAuthLimits
+}
+
+fun ValidateOAuthLimits(limits: OAuthLimits) -> Unit ! OAuthError {
+	if limits.maxResponseBytes <= 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: maxResponseBytes must be positive"))
+	}
+	if limits.maxTokenBytes <= 0 || limits.maxJwksBytes <= 0 || limits.maxJwksKeys <= 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: token/JWKS limits must be positive"))
+	}
+	if limits.minRefreshIntervalSec < 0 || limits.jwksTtlSec <= 0 || limits.clockSkewSec < 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: cache/clock limits are invalid"))
+	}
+	.Ok(.())
+}
+
+fun MapTransportError(message: String) -> OAuthError {
+	if message.Contains("exceeds") || message.Contains("limit") || message.Contains("Limit") {
+		return OAuthError.New(.LimitExceeded, "oauth2: HTTP response exceeded configured limit: " + message)
+	}
+	OAuthError.New(.Network, "oauth2: HTTPS request failed: " + message)
+}
+
+def OAuthClient {
+	/// Creates a client from `cfg`, validating URLs and client identity.
+	pub fun New(cfg: OAuthConfig) -> OAuthClient ! OAuthError {
+		try ValidateOAuthConfig(cfg)
+		.Ok(OAuthClient{
+			cfg: cfg
+			tlsConfig: tls.TlsClientConfig.Default()
+			limits: OAuthLimits.Default()
+		})
+	}
+
+	/// Creates a client with custom `OAuthLimits`.
+	pub fun NewWithLimits(cfg: OAuthConfig, limits: OAuthLimits) -> OAuthClient ! OAuthError {
+		try ValidateOAuthConfig(cfg)
+		try ValidateOAuthLimits(limits)
+		.Ok(OAuthClient{ cfg: cfg; tlsConfig: tls.TlsClientConfig.Default(); limits: limits })
+	}
+
+	/// Returns a copy using an explicit `tls.TlsClientConfig` (e.g. custom root CAs).
+	pub fun WithTlsConfig(self, tlsConfig: tls.TlsClientConfig) -> OAuthClient {
+		var next = self
+		next.tlsConfig = tlsConfig
+		next
+	}
+
+	/// Returns a copy using custom `OAuthLimits`.
+	pub fun WithLimits(self, limits: OAuthLimits) -> OAuthClient {
+		var next = self
+		next.limits = limits
+		next
+	}
+
+	/// Returns a copy with an additional PEM root CA bundle appended to the TLS config.
+	pub fun WithRootCaPem(self, pem: String) -> OAuthClient ! OAuthError {
+		var tc = self.tlsConfig
+		match tc.AddRootCaPem(pem) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid TLS root CA PEM: " + e))
+		}
+		var next = self
+		next.tlsConfig = tc
+		.Ok(next)
+	}
+
+	/// Returns the client's configuration.
+	pub fun Config(self) -> OAuthConfig {
+		self.cfg
+	}
+
+	/// Returns the client's active limits.
+	pub fun Limits(self) -> OAuthLimits {
+		self.limits
+	}
+
+	fun PostForm(self, urlStr: String, form: String) -> tls.HttpsResponse ! OAuthError {
+		try ValidateHttpsUrl(urlStr, self.cfg.allowInsecureLoopback, "token endpoint")
+		var headers: Map[String, String] = [:]
+		headers.Set("Content-Type", "application/x-www-form-urlencoded")
+		headers.Set("Accept", "application/json")
+		let body = jwt.StringToBytes(form)
+		var tc = self.tlsConfig
+		if tc.alpnProtocols.Len() == 0 {
+			let alpn: List[String] = ["http/1.1"]
+			tc.alpnProtocols = alpn
+		}
+		let resp = match tls.HttpsRequestWithLimits("POST", urlStr, headers, body, tc, 65_536, self.limits.maxResponseBytes) {
+			.Ok(r) => r
+			.Err(e) => return .Err(MapTransportError(e))
+		}
+		if resp.statusCode >= 300 && resp.statusCode < 400 {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: token endpoint redirect is forbidden (HTTP ${resp.statusCode})"))
+		}
+		if resp.body.Len() > self.limits.maxResponseBytes {
+			return .Err(OAuthError.New(.LimitExceeded, "oauth2: token endpoint response exceeds maxResponseBytes"))
+		}
+		.Ok(resp)
+	}
+
+	fun GetJson(self, urlStr: String, fieldName: String) -> tls.HttpsResponse ! OAuthError {
+		try ValidateHttpsUrl(urlStr, self.cfg.allowInsecureLoopback, fieldName)
+		var headers: Map[String, String] = [:]
+		headers.Set("Accept", "application/json")
+		var tc = self.tlsConfig
+		if tc.alpnProtocols.Len() == 0 {
+			let alpn: List[String] = ["http/1.1"]
+			tc.alpnProtocols = alpn
+		}
+		let empty: List[U8] = []
+		let resp = match tls.HttpsRequestWithLimits("GET", urlStr, headers, empty, tc, 65_536, self.limits.maxResponseBytes) {
+			.Ok(r) => r
+			.Err(e) => return .Err(MapTransportError(e))
+		}
+		if resp.statusCode >= 300 && resp.statusCode < 400 {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect is forbidden for ${fieldName} (HTTP ${resp.statusCode})"))
+		}
+		if resp.body.Len() > self.limits.maxResponseBytes {
+			return .Err(OAuthError.New(.LimitExceeded, "oauth2: ${fieldName} response exceeds maxResponseBytes"))
+		}
+		.Ok(resp)
+	}
+
+	/// Exchanges an authorization code + PKCE verifier at the token endpoint.
+	pub fun ExchangeCode(self, code: String, codeVerifier: String, redirectUri: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
+		let effectiveRedirect = if redirectUri.Len() > 0 { redirectUri } else { self.cfg.redirectUri }
+		let form = try BuildAuthorizationCodeTokenForm(self.cfg.clientId, self.cfg.clientSecret, code, effectiveRedirect, codeVerifier)
+		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
+		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+	}
+
+	/// Exchanges an authorization code using a generated `PkcePair`.
+	pub fun ExchangeCodeWithPkce(self, code: String, pkce: PkcePair, nowUnixSec: I64) -> TokenSet ! OAuthError {
+		self.ExchangeCode(code, pkce.verifier, self.cfg.redirectUri, nowUnixSec)
+	}
+
+	/// Performs a client-credentials token request.
+	pub fun ClientCredentials(self, scope: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
+		let form = try BuildClientCredentialsForm(self.cfg.clientId, self.cfg.clientSecret, scope)
+		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
+		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+	}
+
+	/// Performs a refresh-token grant request.
+	pub fun RefreshToken(self, refreshToken: String, scope: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
+		let form = try BuildRefreshTokenForm(self.cfg.clientId, self.cfg.clientSecret, refreshToken, scope)
+		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
+		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+	}
+
+	/// Performs an RFC 8628 device-code token request.
+	pub fun DeviceToken(self, deviceCode: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
+		let form = try BuildDeviceCodeForm(self.cfg.clientId, self.cfg.clientSecret, deviceCode)
+		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
+		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+	}
+
+	/// Fetches and validates the OIDC discovery document for `cfg.issuer`.
+	pub fun FetchDiscovery(self) -> OidcDiscovery ! OAuthError {
+		if self.cfg.issuer.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: issuer must not be empty for discovery"))
+		}
+		let urlStr = try BuildDiscoveryUrl(self.cfg.issuer)
+		let resp = try self.GetJson(urlStr, "discovery endpoint")
+		if resp.statusCode < 200 || resp.statusCode >= 300 {
+			return .Err(OAuthError.New(.Discovery, "oauth2: discovery endpoint returned HTTP ${resp.statusCode}"))
+		}
+		let disc = try ParseDiscoveryWithLimits(jwt.BytesToString(resp.body), self.limits)
+		try ValidateDiscoveryIssuer(disc, self.cfg.issuer)
+		.Ok(disc)
+	}
+
+	/// Fetches and parses a JWKS document from `jwksUri` (or `cfg.jwksUri` when empty).
+	pub fun FetchJwks(self, jwksUri: String) -> jwt.JwkSet ! OAuthError {
+		let uri = if jwksUri.Len() > 0 { jwksUri } else { self.cfg.jwksUri }
+		if uri.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: jwks_uri must not be empty"))
+		}
+		let resp = try self.GetJson(uri, "jwks_uri")
+		if resp.statusCode < 200 || resp.statusCode >= 300 {
+			return .Err(OAuthError.New(.Jwks, "oauth2: JWKS endpoint returned HTTP ${resp.statusCode}"))
+		}
+		let jlimits = jwt.JwsLimits{
+			maxTokenBytes: self.limits.maxTokenBytes
+			maxJwksBytes: self.limits.maxJwksBytes
+			maxJwksKeys: self.limits.maxJwksKeys
+		}
+		match jwt.ParseJwkSetWithLimits(jwt.BytesToString(resp.body), jlimits) {
+			.Ok(set) => .Ok(set)
+			.Err(e) => {
+				if e.Contains("limit") || e.Contains("exceeds") {
+					return .Err(OAuthError.New(.LimitExceeded, "oauth2: JWKS rejected: " + e))
+				}
+				return .Err(OAuthError.New(.Jwks, "oauth2: JWKS rejected: " + e))
+			}
+		}
+	}
+
+	/// Fetches and parses JWKS from `cfg.jwksUri`.
+	pub fun FetchJwksFromConfig(self) -> jwt.JwkSet ! OAuthError {
+		self.FetchJwks(self.cfg.jwksUri)
+	}
+
+	/// Fetches JWKS (or discovery then JWKS when `jwksUri` is empty) and verifies `idToken`.
+	pub fun VerifyIdTokenAuto(self, idToken: String, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> OidcClaims ! OAuthError {
+		var jwksUri = self.cfg.jwksUri
+		if jwksUri.Len() == 0 {
+			let disc = try self.FetchDiscovery()
+			jwksUri = disc.jwksUri
+		}
+		let jwks = try self.FetchJwks(jwksUri)
+		VerifyOidcIdToken(idToken, jwks, oidcOpts, nowUnixSec)
+	}
+
+	/// Verifies `idToken` using `cache` (refreshing JWKS via `cfg.jwksUri` on rotation).
+	pub fun VerifyIdTokenWithCache(self, idToken: String, cache: JwksCache, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> OidcClaims ! OAuthError {
+		let client = self
+		let uri = self.cfg.jwksUri
+		let fetcher = () => { client.FetchJwks(uri) }
+		VerifyOidcIdTokenWithCache(idToken, cache, oidcOpts, nowUnixSec, fetcher)
+	}
+}
