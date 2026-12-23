@@ -155,7 +155,7 @@ fun NetOidcServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig, discov
 			status = "404 Not Found"
 			body = "{}"
 		}
-		let resp = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + I64ToString(body.Len()) + "\r\nConnection: close\r\n\r\n" + body
+		let resp = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.Len().ToString() + "\r\nConnection: close\r\n\r\n" + body
 		match conn.WriteString(resp) {
 			.Ok(_) => {}
 			.Err(_) => {
@@ -239,7 +239,7 @@ fun TestLoopbackTls13OidcDiscoveryJwksAndTokenExchange(t: ^testing.Test) {
 		}
 	}
 	let port = listener.Port() as I64
-	let issuer = "https://localhost:" + I64ToString(port)
+	let issuer = "https://localhost:" + port.ToString()
 	let accessToken = "access-1"
 	let atHash = ComputeAtHash(.EdDSA, accessToken)
 	let claims = jwt.Claims{
@@ -373,7 +373,7 @@ fun TestLoopbackTls13TokenRedirectAndOversizedResponseRejected(t: ^testing.Test)
 		}
 	}
 	let port = listener.Port() as I64
-	let issuer = "https://localhost:" + I64ToString(port)
+	let issuer = "https://localhost:" + port.ToString()
 	let srvTask = spawn { NetAbuseServer(listener, srvCfg) }
 	let cfg = OAuthConfig{
 		issuer: issuer
