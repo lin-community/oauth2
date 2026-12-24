@@ -2,9 +2,8 @@
 //! concurrency-safe `JwksCache` with TTL + anti-stampede refresh cooldown.
 
 import jwt
+import std.crypto
 import std.encoding
-import std.hash
-import tls
 
 const I64_MAX_VAL: I64 = 9223372036854775807
 
@@ -28,19 +27,19 @@ pub fun ComputeAtHash(alg: jwt.JwsAlg, accessToken: String) -> String {
 	let msg = jwt.StringToBytes(accessToken)
 	match alg {
 		.HS256 | .RS256 | .ES256 | .PS256 => {
-			let digest = hash.Sha256(msg.AsSlice())
+			let digest = crypto.Sha256(msg.AsSlice())
 			encoding.Base64UrlEncode(digest.AsSlice()[0..16])
 		}
 		.HS384 | .RS384 | .PS384 => {
-			let digest = tls.Sha384(msg)
-			encoding.Base64UrlEncode(digest[0..24])
+			let digest = crypto.Sha384(msg.AsSlice())
+			encoding.Base64UrlEncode(digest.AsSlice()[0..24])
 		}
 		.HS512 | .RS512 | .PS512 | .EdDSA => {
-			let digest = tls.Sha512(msg)
-			encoding.Base64UrlEncode(digest[0..32])
+			let digest = crypto.Sha512(msg.AsSlice())
+			encoding.Base64UrlEncode(digest.AsSlice()[0..32])
 		}
 		_ => {
-			let digest = hash.Sha256(msg.AsSlice())
+			let digest = crypto.Sha256(msg.AsSlice())
 			encoding.Base64UrlEncode(digest.AsSlice()[0..16])
 		}
 	}

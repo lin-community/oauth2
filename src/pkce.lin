@@ -1,7 +1,7 @@
 //! Pure Sans-IO PKCE S256 (RFC 7636), CSPRNG state/nonce generation, and constant-time comparison.
 
+import std.crypto
 import std.encoding
-import std.hash
 import std.rand
 
 /// Compares two strings in constant time with respect to their contents.
@@ -9,14 +9,7 @@ import std.rand
 /// Length mismatch returns `false` immediately (lengths are public); equal-length
 /// inputs always scan every byte without early exit.
 pub fun ConstantTimeEqual(a: String, b: String) -> Bool {
-	if a.Len() != b.Len() { return false }
-	var diff: U8 = 0 as U8
-	var i: I64 = 0
-	for i < a.Len() {
-		diff = diff | a.ByteAt(i) ^ b.ByteAt(i)
-		i += 1
-	}
-	diff == 0 as U8
+	crypto.ConstantTimeEq(a.Bytes(), b.Bytes())
 }
 
 /// Verifies the OAuth2 callback `state` against `expectedState` in constant time.
@@ -100,7 +93,7 @@ fun PkceFromRandom32(random32: List[U8]) -> PkcePair ! OAuthError {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: PKCE entropy must be exactly 32 bytes"))
 	}
 	let verifier = encoding.Base64UrlEncode(random32.AsSlice())
-	let digest = hash.Sha256(verifier.Bytes())
+	let digest = crypto.Sha256(verifier.Bytes())
 	let challenge = encoding.Base64UrlEncode(digest.AsSlice())
 	.Ok(PkcePair{ verifier: verifier; challenge: challenge; method: "S256" })
 }
