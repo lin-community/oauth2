@@ -10,7 +10,7 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 	let jwks = match jwt.ParseJwkSet(OAuthTestJwks("ed-1", TEST_ED_X1, "ed-2", TEST_ED_X2)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -225,7 +225,7 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 	let rsaN = match jwt.Base64UrlDecodeBytes(TEST_RSA_N_B64) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}

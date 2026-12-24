@@ -42,7 +42,7 @@ pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName:
 	}
 	let parsed = match url.Parse(rawUrl) {
 		.Ok(u) => u
-		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid ${fieldName} URL: " + e))
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid ${fieldName} URL: " + e.ToString()))
 	}
 	if parsed.hasUser || parsed.hasPassword {
 		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain userinfo"))
@@ -143,11 +143,11 @@ pub fun BuildAuthorizationUrl(cfg: OAuthConfig, state: String, nonce: String, pk
 	}
 	let parsed = match url.Parse(cfg.authorizationEndpoint) {
 		.Ok(u) => u
-		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint URL: " + e))
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint URL: " + e.ToString()))
 	}
 	var vals = match parsed.Query() {
 		.Ok(q) => q
-		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint query: " + e))
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint query: " + e.ToString()))
 	}
 	vals.Set("response_type", "code")
 	vals.Set("client_id", cfg.clientId)

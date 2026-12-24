@@ -1,6 +1,6 @@
 [package]
 name = "oauth2"
-version = "0.2.0"
+version = "0.2.1"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin Sans-IO OAuth 2.0 (RFC 6749 / RFC 7636 PKCE / RFC 8628) and OIDC Core 1.0 client with JWKS caching, ID token validation, and thin TLS 1.3 HTTPS transport."
@@ -8,6 +8,6 @@ description_zh = "纯 Lin 实现的 Sans-IO OAuth 2.0（RFC 6749 / RFC 7636 PKCE
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/jwt" = ">=0.2.0"
-"lin-community/url" = ">=0.1.5"
-"lin-community/tls" = ">=0.2.0"
+"lin-community/jwt" = ">=0.4.0"
+"lin-community/url" = ">=0.2.0"
+"lin-community/tls" = ">=0.3.6"

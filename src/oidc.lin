@@ -7,8 +7,9 @@ import std.encoding
 
 const I64_MAX_VAL: I64 = 9223372036854775807
 
-fun MapJwtVerifyError(message: String) -> OAuthError {
-	if message.Contains("none") || message.Contains("algorithm") || message.Contains("key type") || message.Contains("conflict") || message.Contains("crit") || message.Contains("kid") || message.Contains("JWK") {
+fun MapJwtVerifyError(err: jwt.JwtError) -> OAuthError {
+	let message = err.message
+	if err.kind == .InvalidAlgorithm || message.Contains("none") || message.Contains("algorithm") || message.Contains("key type") || message.Contains("conflict") || message.Contains("crit") || message.Contains("kid") || message.Contains("JWK") {
 		return OAuthError.New(.SecurityViolation, "oauth2: ID token rejected: " + message)
 	}
 	OAuthError.New(.InvalidToken, "oauth2: ID token verification failed: " + message)

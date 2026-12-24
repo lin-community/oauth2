@@ -92,7 +92,7 @@ fun OAuthTestEdToken(t: ^testing.Test, seed: List[U8], claims: jwt.Claims, kid: 
 	match jwt.SignEdDsa(claims, seed, kid) {
 		.Ok(tok) => tok
 		.Err(e) => {
-			t.Fail("SignEdDsa failed: " + e)
+			t.Fail("SignEdDsa failed: " + e.ToString())
 			""
 		}
 	}
@@ -135,7 +135,7 @@ fun TestPkceS256Rfc7636StateAndNonce(t: ^testing.Test) {
 	let rfcBytes = match jwt.Base64UrlDecodeBytes(rfcVerifier) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -291,7 +291,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	let parsed = match url.Parse(authUrl) {
 		.Ok(u) => u
 		.Err(e) => {
-			t.Fail("built authorization URL failed to parse: " + e)
+			t.Fail("built authorization URL failed to parse: " + e.ToString())
 			return
 		}
 	}
@@ -301,7 +301,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	let q = match parsed.Query() {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("built authorization query failed to parse: " + e)
+			t.Fail("built authorization query failed to parse: " + e.ToString())
 			return
 		}
 	}
@@ -407,7 +407,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	let formVals = match url.ParseForm(codeForm) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -428,7 +428,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	let ccVals = match url.ParseForm(ccForm) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			url.Values.New()
 		}
 	}
@@ -445,7 +445,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	let rtVals = match url.ParseForm(rtForm) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			url.Values.New()
 		}
 	}
@@ -462,7 +462,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	let dcVals = match url.ParseForm(dcForm) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			url.Values.New()
 		}
 	}
@@ -644,14 +644,14 @@ fun TestJwksCacheRefreshCooldownAndTtl(t: ^testing.Test) {
 	let jwks1 = match jwt.ParseJwkSet(OAuthTestEdJwks("k1", TEST_ED_X1)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	let jwksBoth = match jwt.ParseJwkSet(OAuthTestJwks("k1", TEST_ED_X1, "k2", TEST_ED_X2)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}

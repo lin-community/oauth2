@@ -44,7 +44,7 @@ fun BenchOauthJwks() -> jwt.JwkSet {
 	let json = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + BENCH_ED_X1 + "\"}]}"
 	match jwt.ParseJwkSet(json) {
 		.Ok(s) => s
-		.Err(e) => panic ("oauth2 bench: ParseJwkSet failed: " + e)
+		.Err(e) => panic ("oauth2 bench: ParseJwkSet failed: " + e.ToString())
 	}
 }
 
@@ -60,7 +60,7 @@ fun BenchOauthToken() -> String {
 	}.WithStr("nonce", "bench-nonce").WithStr("azp", "client-1")
 	match jwt.SignEdDsa(claims, seed, "ed-1") {
 		.Ok(tok) => tok
-		.Err(e) => panic ("oauth2 bench: SignEdDsa failed: " + e)
+		.Err(e) => panic ("oauth2 bench: SignEdDsa failed: " + e.ToString())
 	}
 }
 
@@ -109,7 +109,7 @@ fun BenchVerifyOidcClaims(b: ^testing.Bench) {
 	}
 	let decoded = match jwt.VerifyWithJwks(token, jwks, oidcOpts.allowedAlgs, jwtOpts) {
 		.Ok(d) => d
-		.Err(e) => panic ("oauth2 bench: setup VerifyWithJwks failed: " + e)
+		.Err(e) => panic ("oauth2 bench: setup VerifyWithJwks failed: " + e.ToString())
 	}
 	b.Iter(() => {
 		match ValidateOidcClaims(decoded, oidcOpts, 1950000000) {

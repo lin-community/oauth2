@@ -206,10 +206,10 @@ def OAuthClient {
 		match jwt.ParseJwkSetWithLimits(jwt.BytesToString(resp.body), jlimits) {
 			.Ok(set) => .Ok(set)
 			.Err(e) => {
-				if e.Contains("limit") || e.Contains("exceeds") {
-					return .Err(OAuthError.New(.LimitExceeded, "oauth2: JWKS rejected: " + e))
+				if e.kind == .LimitExceeded {
+					return .Err(OAuthError.New(.LimitExceeded, "oauth2: JWKS rejected: " + e.ToString()))
 				}
-				return .Err(OAuthError.New(.Jwks, "oauth2: JWKS rejected: " + e))
+				return .Err(OAuthError.New(.Jwks, "oauth2: JWKS rejected: " + e.ToString()))
 			}
 		}
 	}

@@ -253,7 +253,7 @@ fun TestLoopbackTls13OidcDiscoveryJwksAndTokenExchange(t: ^testing.Test) {
 	let idToken = match jwt.SignEdDsa(claims, seed, "ed-net") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
