@@ -1,0 +1,124 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src` [Requires: `HAS_NET`]
+Thin HTTPS transport client for OAuth 2.0 / OIDC endpoints.
+- `pub struct OAuthClient { /* private fields */ }` — HTTPS OAuth 2.0 / OIDC client.
+- `pub fun OAuthClient.New(cfg: OAuthConfig) -> Result[OAuthClient,OAuthError]` — Creates a client from `cfg`, validating URLs and client identity.
+- `pub fun OAuthClient.NewWithLimits(cfg: OAuthConfig, limits: OAuthLimits) -> Result[OAuthClient,OAuthError]` — Creates a client with custom `OAuthLimits`.
+- `pub fun OAuthClient.WithTlsConfig(self, tlsConfig: tls.TlsClientConfig) -> OAuthClient` — Returns a copy using an explicit `tls.TlsClientConfig` (e.g. custom root CAs).
+- `pub fun OAuthClient.WithLimits(self, limits: OAuthLimits) -> OAuthClient` — Returns a copy using custom `OAuthLimits`.
+- `pub fun OAuthClient.WithRootCaPem(self, pem: String) -> Result[OAuthClient,OAuthError]` — Returns a copy with an additional PEM root CA bundle appended to the TLS config.
+- `pub fun OAuthClient.Config(self) -> OAuthConfig` — Returns the client's configuration.
+- `pub fun OAuthClient.Limits(self) -> OAuthLimits` — Returns the client's active limits.
+- `pub fun OAuthClient.ExchangeCode(self, code: String, codeVerifier: String, redirectUri: String, nowUnixSec: I64) -> Result[TokenSet,OAuthError]` — Exchanges an authorization code + PKCE verifier at the token endpoint.
+- `pub fun OAuthClient.ExchangeCodeWithPkce(self, code: String, pkce: PkcePair, nowUnixSec: I64) -> Result[TokenSet,OAuthError]` — Exchanges an authorization code using a generated `PkcePair`.
+- `pub fun OAuthClient.ClientCredentials(self, scope: String, nowUnixSec: I64) -> Result[TokenSet,OAuthError]` — Performs a client-credentials token request.
+- `pub fun OAuthClient.RefreshToken(self, refreshToken: String, scope: String, nowUnixSec: I64) -> Result[TokenSet,OAuthError]` — Performs a refresh-token grant request.
+- `pub fun OAuthClient.DeviceToken(self, deviceCode: String, nowUnixSec: I64) -> Result[TokenSet,OAuthError]` — Performs an RFC 8628 device-code token request.
+- `pub fun OAuthClient.FetchDiscovery(self) -> Result[OidcDiscovery,OAuthError]` — Fetches and validates the OIDC discovery document for `cfg.issuer`.
+- `pub fun OAuthClient.FetchJwks(self, jwksUri: String) -> Result[jwt.JwkSet,OAuthError]` — Fetches and parses a JWKS document from `jwksUri` (or `cfg.jwksUri` when empty).
+- `pub fun OAuthClient.FetchJwksFromConfig(self) -> Result[jwt.JwkSet,OAuthError]` — Fetches and parses JWKS from `cfg.jwksUri`.
+- `pub fun OAuthClient.VerifyIdTokenAuto(self, idToken: String, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> Result[OidcClaims,OAuthError]` — Fetches JWKS (or discovery then JWKS when `jwksUri` is empty) and verifies `idToken`.
+- `pub fun OAuthClient.VerifyIdTokenWithCache(self, idToken: String, cache: JwksCache, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> Result[OidcClaims,OAuthError]` — Verifies `idToken` using `cache` (refreshing JWKS via `cfg.jwksUri` on rotation).
+- `pub enum OAuthErrorKind { InvalidConfig InvalidState InvalidToken TokenEndpoint Discovery Jwks Network LimitExceeded SecurityViolation }` — Classification of OAuth 2.0 / OIDC errors.
+- `pub struct OAuthError { pub kind: OAuthErrorKind pub message: String pub oauthError: String pub statusCode: I64 }` — Structured error returned by all fallible `oauth2` APIs.
+- `pub fun OAuthError.New(kind: OAuthErrorKind, message: String) -> OAuthError` — Creates a new `OAuthError` with `kind` and `message`.
+- `pub fun OAuthError.TokenEndpoint(message: String, oauthError: String, statusCode: I64) -> OAuthError` — Creates a token-endpoint error carrying the RFC 6749 `error` code and HTTP status.
+- `pub fun OAuthError.KindName(self) -> String` — Returns the canonical name of this error's kind.
+- `pub fun OAuthError.Code(self) -> String` — Returns the RFC 6749 token-endpoint `error` code, or `""` when not applicable.
+- `pub fun OAuthError.IsRetryable(self) -> Bool` — Returns `true` for transient token-endpoint errors that callers may retry later.
+- `pub fun OAuthError.ToString(self) -> String` — Formats as `"oauth2 [<Kind>]: <message>"` plus an optional `[<oauthError>]` suffix.
+- `pub fun ComputeAtHash(alg: jwt.JwsAlg, accessToken: String) -> String` — Computes the OIDC `at_hash` value for `accessToken` using the ID token's
+- `pub fun ValidateOidcClaims(decoded: jwt.JwsDecodedToken, opts: OidcVerifyOptions, nowUnixSec: I64) -> Result[OidcClaims,OAuthError]` — Validates OIDC Core 1.0 ID token claims on an already signature-verified token.
+- `pub fun VerifyOidcIdToken(idToken: String, jwks: jwt.JwkSet, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> Result[OidcClaims,OAuthError]` — Verifies an OIDC ID Token against `jwks` and validates all OIDC Core 1.0 claims.
+- `pub struct JwksCacheOptions { pub ttlSec: I64 pub minRefreshIntervalSec: I64 }` — Options controlling `JwksCache` TTL and anti-stampede refresh cooldown.
+- `pub fun JwksCacheOptions.Default() -> JwksCacheOptions` — Returns default cache options (`ttlSec = 300`, `minRefreshIntervalSec = 30`).
+- `pub fun JwksCacheOptions.New(ttlSec: I64, minRefreshIntervalSec: I64) -> JwksCacheOptions` — Creates cache options with explicit `ttlSec` and `minRefreshIntervalSec`.
+- `pub struct JwksCache { /* private fields */ }` — Options controlling `JwksCache` TTL and anti-stampede refresh cooldown.
+- `pub fun JwksCache.New(initial: jwt.JwkSet) -> JwksCache` — Creates a cache seeded with `initial` using default options and the current wall clock.
+- `pub fun JwksCache.WithOptions(initial: jwt.JwkSet, opts: JwksCacheOptions) -> JwksCache` — Creates a cache seeded with `initial` and custom options at the current wall clock.
+- `pub fun JwksCache.NewAt(initial: jwt.JwkSet, opts: JwksCacheOptions, nowUnixSec: I64) -> JwksCache` — Creates a cache with deterministic injected `nowUnixSec` as the initial fetch timestamp.
+- `pub fun JwksCache.Current(self) -> jwt.JwkSet` — Returns a snapshot of the currently cached JWKS.
+- `pub fun JwksCache.RefreshCount(self) -> I64` — Returns the number of refresh fetch attempts performed so far.
+- `pub fun JwksCache.LastRefreshAttemptUnixSec(self) -> I64` — Returns the last refresh attempt timestamp, or `-1` if none.
+- `pub fun JwksCache.FindOrRefresh(self, kid: String, nowUnixSec: I64, fetcher: Func()->Result[jwt.JwkSet,OAuthError]) -> Result[jwt.Jwk,OAuthError]` — Finds a key by `kid`, refreshing via `fetcher` when TTL expired or the kid is
+- `pub fun JwksCache.Lookup(self, kid: String, nowUnixSec: I64, fetcher: Func()->Result[jwt.JwkSet,OAuthError]) -> Result[jwt.Jwk,OAuthError]` — Alias for `FindOrRefresh`.
+- `pub fun JwksCache.VerifyToken(self, token: String, allowedAlgs: List[jwt.JwsAlg], opts: jwt.JwsVerifyOptions, nowUnixSec: I64, fetcher: Func()->Result[jwt.JwkSet,OAuthError]) -> Result[jwt.JwsDecodedToken,OAuthError]` — Verifies a JWS token using a key from the cache, refreshing on unknown `kid`.
+- `pub fun VerifyOidcIdTokenWithCache(idToken: String, cache: JwksCache, oidcOpts: OidcVerifyOptions, nowUnixSec: I64, fetcher: Func()->Result[jwt.JwkSet,OAuthError]) -> Result[OidcClaims,OAuthError]` — Verifies an OIDC ID token using `cache` for JWKS lookup/rotation and validates all claims.
+- `pub fun ConstantTimeEqual(a: String, b: String) -> Bool` — Compares two strings in constant time with respect to their contents.
+- `pub fun VerifyCallbackState(expectedState: String, receivedState: String) -> Result[Unit,OAuthError]` — Verifies the OAuth2 callback `state` against `expectedState` in constant time.
+- `pub fun VerifyNonce(expectedNonce: String, receivedNonce: String) -> Result[Unit,OAuthError]` — Verifies the OIDC `nonce` claim against the expected nonce in constant time.
+- `pub fun IsValidPkceVerifier(verifier: String) -> Bool` — Returns `true` when `verifier` is a valid RFC 7636 PKCE code verifier
+- `pub fun IsValidPkceS256Challenge(challenge: String) -> Bool` — Returns `true` when `challenge` is a 43-character unpadded Base64URL S256 challenge.
+- `pub fun GeneratePkceS256() -> Result[PkcePair,OAuthError]` — Generates a PKCE S256 verifier/challenge pair from OS CSPRNG (32 bytes).
+- `pub fun GeneratePkceS256WithBytes(random32: List[U8]) -> Result[PkcePair,OAuthError]` — Deterministic PKCE S256 generator from explicit 32-byte entropy (for tests/replay).
+- `pub fun GeneratePkceS256WithRng(var rng: rand.Rng) -> Result[PkcePair,OAuthError]` — Deterministic PKCE S256 generator from an injected `rand.Rng` (P7 injection).
+- `pub fun GenerateRandomToken() -> Result[String,OAuthError]` — Generates a 256-bit Base64URL random token (43 characters) from OS CSPRNG.
+- `pub fun GenerateState() -> Result[String,OAuthError]` — Generates a 256-bit Base64URL OAuth2 `state` value.
+- `pub fun GenerateNonce() -> Result[String,OAuthError]` — Generates a 256-bit Base64URL OIDC `nonce` value.
+- `pub fun GenerateStateWithBytes(random32: List[U8]) -> Result[String,OAuthError]` — Deterministic `state` generator from explicit 32-byte entropy.
+- `pub fun GenerateNonceWithBytes(random32: List[U8]) -> Result[String,OAuthError]` — Deterministic `nonce` generator from explicit 32-byte entropy.
+- `pub const DEFAULT_CLOCK_SKEW_SEC: I64` — Default clock-skew tolerance in seconds for `exp`/`nbf`/`iat` checks.
+- `pub const DEFAULT_JWKS_TTL_SEC: I64` — Default JWKS cache TTL in seconds.
+- `pub const DEFAULT_MIN_REFRESH_INTERVAL_SEC: I64` — Default minimum interval in seconds between forced JWKS refreshes (anti-stampede).
+- `pub const DEFAULT_MAX_RESPONSE_BYTES: I64` — Default maximum HTTP response body size in bytes (256 KiB).
+- `pub const DEFAULT_MAX_TOKEN_BYTES: I64` — Default maximum JWT compact token size in bytes (16 KiB).
+- `pub const DEFAULT_MAX_JWKS_BYTES: I64` — Default maximum JWKS JSON size in bytes (256 KiB).
+- `pub const DEFAULT_MAX_JWKS_KEYS: I64` — Default maximum number of keys in a JWKS.
+- `pub struct OAuthLimits { pub maxResponseBytes: I64 pub maxTokenBytes: I64 pub maxJwksBytes: I64 pub maxJwksKeys: I64 pub minRefreshIntervalSec: I64 pub jwksTtlSec: I64 pub clockSkewSec: I64 }` — Budget limits for OAuth2 HTTP responses, JWTs, JWKS parsing, and JWKS caching.
+- `pub fun OAuthLimits.Default() -> OAuthLimits` — Returns the default limits.
+- `pub struct OAuthConfig { pub issuer: String pub authorizationEndpoint: String pub tokenEndpoint: String pub jwksUri: String pub clientId: String pub clientSecret: String pub redirectUri: String pub scopes: List[String] pub allowInsecureLoopback: Bool }` — OAuth 2.0 / OIDC client configuration.
+- `pub fun OAuthConfig.Default() -> OAuthConfig` — Returns an empty configuration (all endpoints must be populated).
+- `pub fun OAuthConfig.New(issuer: String, authorizationEndpoint: String, tokenEndpoint: String, jwksUri: String, clientId: String, redirectUri: String) -> OAuthConfig` — Creates a configuration with the core endpoints and client identity.
+- `pub fun OAuthConfig.WithClientSecret(self, clientSecret: String) -> OAuthConfig` — Returns a copy with `clientSecret` set.
+- `pub fun OAuthConfig.WithScopes(self, scopes: List[String]) -> OAuthConfig` — Returns a copy with `scopes` set.
+- `pub fun OAuthConfig.WithAllowInsecureLoopback(self, allow: Bool) -> OAuthConfig` — Returns a copy with `allowInsecureLoopback` set.
+- `pub fun OAuthConfig.ScopeString(self) -> String` — Returns the space-delimited OAuth `scope` string.
+- `pub struct TokenSet { pub accessToken: String pub tokenType: String pub expiresIn: I64 pub refreshToken: String pub scope: String pub idToken: String pub issuedAtUnixSec: I64 pub expiresAtUnixSec: I64 }` — Result of a successful token-endpoint exchange.
+- `pub fun TokenSet.IsExpiredAt(self, nowUnixSec: I64) -> Bool` — Returns `true` when an `expires_in` was provided and `nowUnixSec` is at/after expiry.
+- `pub fun TokenSet.HasRefreshToken(self) -> Bool` — Returns `true` when a refresh token is present.
+- `pub fun TokenSet.BearerHeader(self) -> String` — Returns the HTTP `Authorization` header value (`Bearer <access_token>`).
+- `pub struct PkcePair { pub verifier: String pub challenge: String pub method: String }` — PKCE verifier/challenge pair (always S256).
+- `pub struct DeviceAuthorization { pub deviceCode: String pub userCode: String pub verificationUri: String pub verificationUriComplete: String pub expiresIn: I64 pub interval: I64 }` — RFC 8628 device authorization response.
+- `pub struct OidcDiscovery { pub issuer: String pub authorizationEndpoint: String pub tokenEndpoint: String pub jwksUri: String pub userinfoEndpoint: String pub endSessionEndpoint: String pub scopesSupported: List[String] pub responseTypesSupported: List[String] pub tokenEndpointAuthMethods: List[String] }` — OIDC Provider Metadata (discovery document).
+- `pub struct OidcVerifyOptions { pub issuer: String pub clientId: String pub nonce: String pub accessToken: String pub clockSkewSec: I64 pub allowedAlgs: List[jwt.JwsAlg] pub maxTokenBytes: I64 pub maxJwksBytes: I64 pub maxJwksKeys: I64 }` — Options for `VerifyOidcIdToken`.
+- `pub fun OidcVerifyOptions.Default() -> OidcVerifyOptions` — Returns default options (asymmetric algorithms, 60s clock skew, 16 KiB token limit).
+- `pub fun OidcVerifyOptions.New(issuer: String, clientId: String, nonce: String) -> OidcVerifyOptions` — Creates options requiring exact `issuer`, `clientId`, and `nonce`.
+- `pub fun OidcVerifyOptions.WithAccessToken(self, accessToken: String) -> OidcVerifyOptions` — Returns a copy with `accessToken` set for `at_hash` verification.
+- `pub fun OidcVerifyOptions.WithClockSkewSec(self, clockSkewSec: I64) -> OidcVerifyOptions` — Returns a copy with `clockSkewSec` set.
+- `pub fun OidcVerifyOptions.WithAllowedAlgs(self, allowedAlgs: List[jwt.JwsAlg]) -> OidcVerifyOptions` — Returns a copy with `allowedAlgs` set.
+- `pub struct OidcClaims { pub iss: String pub sub: String pub aud: List[String] pub exp: I64 pub iat: I64 pub nbf: I64 pub nonce: String pub azp: String pub atHash: String pub claims: jwt.Claims pub header: jwt.JwsHeader }` — Verified OIDC ID token claims plus typed convenience fields.
+- `pub struct TokenRequest { pub grantType: String pub clientId: String pub clientSecret: String pub code: String pub redirectUri: String pub codeVerifier: String pub refreshToken: String pub deviceCode: String pub scope: String pub audience: String }` — Parameters for `BuildTokenRequestForm`.
+- `pub fun TokenRequest.New(grantType: String) -> TokenRequest` — Creates a `TokenRequest` for `grantType`.
+- `pub fun TokenRequest.WithClient(self, clientId: String, clientSecret: String) -> TokenRequest` — Returns a copy with client credentials set.
+- `pub fun TokenRequest.WithAuthorizationCode(self, code: String, redirectUri: String, codeVerifier: String) -> TokenRequest` — Returns a copy with authorization-code + PKCE fields set.
+- `pub fun TokenRequest.WithRefreshToken(self, refreshToken: String) -> TokenRequest` — Returns a copy with `refreshToken` set.
+- `pub fun TokenRequest.WithDeviceCode(self, deviceCode: String) -> TokenRequest` — Returns a copy with `deviceCode` set.
+- `pub fun TokenRequest.WithScope(self, scope: String) -> TokenRequest` — Returns a copy with `scope` set.
+- `pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> Result[Unit,OAuthError]` — Validates that `rawUrl` is an absolute `https://` endpoint URL (with optional
+- `pub fun ValidateOAuthConfig(cfg: OAuthConfig) -> Result[Unit,OAuthError]` — Validates the OAuth client configuration (client id, endpoints, redirect URI, and scopes).
+- `pub fun BuildAuthorizationUrl(cfg: OAuthConfig, state: String, nonce: String, pkceChallenge: String, extraParams: Map[String,String]) -> Result[String,OAuthError]` — Builds an RFC 6749 §4.1.1 authorization-code URL with mandatory PKCE S256.
+- `pub fun BuildTokenRequestForm(req: TokenRequest) -> Result[String,OAuthError]` — Builds a deterministic `application/x-www-form-urlencoded` token request body for
+- `pub fun BuildAuthorizationCodeTokenForm(clientId: String, clientSecret: String, code: String, redirectUri: String, codeVerifier: String) -> Result[String,OAuthError]` — Builds the token request form for an authorization-code + PKCE exchange.
+- `pub fun BuildClientCredentialsForm(clientId: String, clientSecret: String, scope: String) -> Result[String,OAuthError]` — Builds the token request form for the client-credentials grant.
+- `pub fun BuildRefreshTokenForm(clientId: String, clientSecret: String, refreshToken: String, scope: String) -> Result[String,OAuthError]` — Builds the token request form for the refresh-token grant.
+- `pub fun BuildDeviceCodeForm(clientId: String, clientSecret: String, deviceCode: String) -> Result[String,OAuthError]` — Builds the token request form for the RFC 8628 device-code grant.
+- `pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> Result[TokenSet,OAuthError]` — Parses an OAuth 2.0 token-endpoint response (`status`, JSON `body`, injected `nowUnixSec`).
+- `pub fun ParseDiscovery(body: String) -> Result[OidcDiscovery,OAuthError]` — Parses an OIDC discovery document using default `OAuthLimits`.
+- `pub fun ParseDiscoveryWithLimits(body: String, limits: OAuthLimits) -> Result[OidcDiscovery,OAuthError]` — Parses an OIDC discovery document with explicit response-size limits.
+- `pub fun ValidateDiscoveryIssuer(disc: OidcDiscovery, expectedIssuer: String) -> Result[Unit,OAuthError]` — Validates that a discovery document's `issuer` exactly matches `expectedIssuer`.
+- `pub fun BuildDiscoveryUrl(issuer: String) -> Result[String,OAuthError]` — Builds the standard OIDC discovery URL `<issuer>/.well-known/openid-configuration`.
+
