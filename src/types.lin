@@ -105,14 +105,27 @@ def OAuthConfig {
 
 	/// Returns the space-delimited OAuth `scope` string.
 	pub fun ScopeString(self) -> String {
-		let sb = StringBuilder.New()
-		var first = true
-		for s in self.scopes {
-			if !first {
-				sb.Append(" ")
+		let n = self.scopes.Len()
+		if n == 0 {
+			return ""
+		}
+		if n == 1 {
+			return self.scopes[0]
+		}
+		var total = n - 1
+		var i: I64 = 0
+		for i < n {
+			total += self.scopes[i].Len()
+			i += 1
+		}
+		let sb = StringBuilder.WithCapacity(total)
+		i = 0
+		for i < n {
+			if i > 0 {
+				sb.AppendByte(b' ')
 			}
-			first = false
-			sb.Append(s)
+			sb.Append(self.scopes[i])
+			i += 1
 		}
 		sb.Build()
 	}

@@ -40,8 +40,8 @@ fun IsLoopbackHost(host: String) -> Bool {
 }
 
 /// Validates that `rawUrl` is an absolute `https://` endpoint URL (with optional
-/// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs).
-pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> Unit ! OAuthError {
+/// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs) and returns the parsed `url.Url`.
+fun ValidateHttpsUrlParsed(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> url.Url ! OAuthError {
 	if rawUrl.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not be empty"))
 	}
@@ -62,12 +62,19 @@ pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName:
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not contain a fragment"))
 	}
 	if parsed.scheme == "https" {
-		return .Ok(.())
+		return .Ok(parsed)
 	}
 	if parsed.scheme == "http" && allowInsecureLoopback && IsLoopbackHost(parsed.host) {
-		return .Ok(.())
+		return .Ok(parsed)
 	}
 	.Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must use https://"))
+}
+
+/// Validates that `rawUrl` is an absolute `https://` endpoint URL (with optional
+/// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs).
+pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> Unit ! OAuthError {
+	_ = try ValidateHttpsUrlParsed(rawUrl, allowInsecureLoopback, fieldName)
+	.Ok(.())
 }
 
 /// Validates the OAuth client configuration (client id, endpoints, redirect URI, and scopes).
@@ -102,7 +109,7 @@ pub fun ValidateOAuthConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
 	.Ok(.())
 }
 
-fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
+fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> url.Url ! OAuthError {
 	if cfg.clientId.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
 	}
@@ -112,14 +119,18 @@ fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
 	if cfg.redirectUri.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: redirectUri must not be empty"))
 	}
-	try ValidateHttpsUrl(cfg.authorizationEndpoint, cfg.allowInsecureLoopback, "authorization endpoint")
+	let parsedAuth = try ValidateHttpsUrlParsed(
+		cfg.authorizationEndpoint,
+		cfg.allowInsecureLoopback,
+		"authorization endpoint",
+	)
 	try ValidateHttpsUrl(cfg.redirectUri, cfg.allowInsecureLoopback, "redirect URI")
 	for s in cfg.scopes {
 		if HasControlOrNul(s) || s.Contains(" ") {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
 		}
 	}
-	.Ok(.())
+	.Ok(parsedAuth)
 }
 
 fun IsReservedAuthParam(key: String) -> Bool {
@@ -163,7 +174,7 @@ pub fun BuildAuthorizationUrl(
 	pkceChallenge: String,
 	extraParams: Map[String, String],
 ) -> String ! OAuthError {
-	try ValidateAuthUrlConfig(cfg)
+	let parsed = try ValidateAuthUrlConfig(cfg)
 	if state.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state must not be empty"))
 	}
@@ -172,10 +183,6 @@ pub fun BuildAuthorizationUrl(
 	}
 	if !IsValidPkceS256Challenge(pkceChallenge) {
 		return .Err(OAuthError.New(.SecurityViolation, "oauth2: PKCE challenge must be a 43-character Base64URL S256 challenge"))
-	}
-	let parsed = match url.Parse(cfg.authorizationEndpoint) {
-		.Ok(u) => u
-		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint URL: " + e.ToString()))
 	}
 	var vals = match parsed.Query() {
 		.Ok(q) => q
@@ -195,21 +202,36 @@ pub fun BuildAuthorizationUrl(
 	vals.Set("code_challenge", pkceChallenge)
 	vals.Set("code_challenge_method", "S256")
 
-	let extraKeys = extraParams.Keys()
-	for k in extraKeys {
-		if k.Len() == 0 || HasControlOrNul(k) {
-			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid extra authorization parameter name"))
+	if extraParams.Len() > 0 {
+		let extraKeys = extraParams.Keys()
+		for k in extraKeys {
+			if k.Len() == 0 || HasControlOrNul(k) {
+				return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid extra authorization parameter name"))
+			}
+			if IsReservedAuthParam(k) {
+				return .Err(OAuthError.New(.SecurityViolation, "oauth2: extraParams must not override reserved parameter '${k}'"))
+			}
+			let v = extraParams.GetOr(k, "")
+			if HasControlOrNul(v) {
+				return .Err(OAuthError.New(
+					.InvalidConfig,
+					"oauth2: extra authorization parameter value contains control characters",
+				))
+			}
+			vals.Set(k, v)
 		}
-		if IsReservedAuthParam(k) {
-			return .Err(OAuthError.New(.SecurityViolation, "oauth2: extraParams must not override reserved parameter '${k}'"))
-		}
-		let v = extraParams.GetOr(k, "")
-		if HasControlOrNul(v) {
-			return .Err(OAuthError.New(.InvalidConfig, "oauth2: extra authorization parameter value contains control characters"))
-		}
-		vals.Set(k, v)
 	}
 	.Ok(parsed.WithQuery(vals).ToString())
+}
+
+fun AppendFormField(sb: StringBuilder, first: Bool, key: String, val: String) -> Bool {
+	if !first {
+		sb.AppendByte(b'&')
+	}
+	sb.Append(key)
+	sb.AppendByte(b'=')
+	sb.Append(url.QueryEscape(val))
+	false
 }
 
 fun ValidateTokenReqText(s: String, field: String) -> Unit ! OAuthError {
@@ -236,19 +258,10 @@ pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
 	if req.clientId.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
 	}
-	var vals = url.Values.New()
-	vals.Set("grant_type", req.grantType)
-	vals.Set("client_id", req.clientId)
-	if req.clientSecret.Len() > 0 {
-		vals.Set("client_secret", req.clientSecret)
-	}
-	if req.scope.Len() > 0 {
-		vals.Set("scope", req.scope)
-	}
-	if req.audience.Len() > 0 {
-		vals.Set("audience", req.audience)
-	}
 
+	var isAuthCode = false
+	var isRefresh = false
+	var isDevice = false
 	if req.grantType == TOKEN_GRANT_AUTH_CODE {
 		if req.code.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: authorization code must not be empty"))
@@ -259,25 +272,52 @@ pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
 		if !IsValidPkceVerifier(req.codeVerifier) {
 			return .Err(OAuthError.New(.SecurityViolation, "oauth2: code_verifier must be 43..128 RFC 7636 unreserved characters"))
 		}
-		vals.Set("code", req.code)
-		vals.Set("redirect_uri", req.redirectUri)
-		vals.Set("code_verifier", req.codeVerifier)
+		isAuthCode = true
 	} else if req.grantType == TOKEN_GRANT_CLIENT_CREDENTIALS {
 		// No additional required fields.
 	} else if req.grantType == TOKEN_GRANT_REFRESH_TOKEN {
 		if req.refreshToken.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: refreshToken must not be empty"))
 		}
-		vals.Set("refresh_token", req.refreshToken)
+		isRefresh = true
 	} else if req.grantType == TOKEN_GRANT_DEVICE_CODE {
 		if req.deviceCode.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: deviceCode must not be empty"))
 		}
-		vals.Set("device_code", req.deviceCode)
+		isDevice = true
 	} else {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: unsupported grant_type '${req.grantType}'"))
 	}
-	.Ok(vals.Encode())
+
+	// Emit fields in exact lexicographical order matching `url.Values.Encode()`:
+	// audience, client_id, client_secret, code, code_verifier, device_code, grant_type, redirect_uri, refresh_token, scope.
+	let sb = StringBuilder.WithCapacity(256)
+	var first = true
+	if req.audience.Len() > 0 {
+		first = AppendFormField(sb, first, "audience", req.audience)
+	}
+	first = AppendFormField(sb, first, "client_id", req.clientId)
+	if req.clientSecret.Len() > 0 {
+		first = AppendFormField(sb, first, "client_secret", req.clientSecret)
+	}
+	if isAuthCode {
+		first = AppendFormField(sb, first, "code", req.code)
+		first = AppendFormField(sb, first, "code_verifier", req.codeVerifier)
+	}
+	if isDevice {
+		first = AppendFormField(sb, first, "device_code", req.deviceCode)
+	}
+	first = AppendFormField(sb, first, "grant_type", req.grantType)
+	if isAuthCode {
+		first = AppendFormField(sb, first, "redirect_uri", req.redirectUri)
+	}
+	if isRefresh {
+		first = AppendFormField(sb, first, "refresh_token", req.refreshToken)
+	}
+	if req.scope.Len() > 0 {
+		_ = AppendFormField(sb, first, "scope", req.scope)
+	}
+	.Ok(sb.Build())
 }
 
 /// Builds the token request form for an authorization-code + PKCE exchange.
@@ -476,7 +516,7 @@ fun OptionalStringArray(
 		.None => .Ok([])
 		.Some(v) => match v {
 			.Arr(items) => {
-				let out: List[String] = []
+				let out: List[String] = List[String].WithCapacity(items.Len())
 				for item in items {
 					match item {
 						.Str(s) => out.Push(s)

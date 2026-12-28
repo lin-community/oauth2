@@ -30,22 +30,22 @@ fun JwsAlgInListOidc(alg: jwt.JwsAlg, list: List[jwt.JwsAlg]) -> Bool {
 /// Computes the OIDC `at_hash` value for `accessToken` using the ID token's
 /// JWS algorithm hash function (SHA-256/384/512; EdDSA uses SHA-512).
 pub fun ComputeAtHash(alg: jwt.JwsAlg, accessToken: String) -> String {
-	let msg = jwt.StringToBytes(accessToken)
+	let msg = accessToken.Bytes()
 	match alg {
 		.HS256 | .RS256 | .ES256 | .PS256 => {
-			let digest = crypto.Sha256(msg.AsSlice())
+			let digest = crypto.Sha256(msg)
 			encoding.Base64UrlEncode(digest.AsSlice()[0..16])
 		}
 		.HS384 | .RS384 | .PS384 => {
-			let digest = crypto.Sha384(msg.AsSlice())
+			let digest = crypto.Sha384(msg)
 			encoding.Base64UrlEncode(digest.AsSlice()[0..24])
 		}
 		.HS512 | .RS512 | .PS512 | .EdDSA => {
-			let digest = crypto.Sha512(msg.AsSlice())
+			let digest = crypto.Sha512(msg)
 			encoding.Base64UrlEncode(digest.AsSlice()[0..32])
 		}
 		_ => {
-			let digest = crypto.Sha256(msg.AsSlice())
+			let digest = crypto.Sha256(msg)
 			encoding.Base64UrlEncode(digest.AsSlice()[0..16])
 		}
 	}
@@ -91,27 +91,27 @@ pub fun ValidateOidcClaims(
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token audience does not include clientId"))
 	}
 	var azp = ""
-	if claims.extra.Has("azp") {
-		match claims.GetStr("azp") {
-			.Some(s) => {
+	if let .Some(azpVal) = claims.extra.Get("azp") {
+		match azpVal {
+			.Str(s) => {
 				if s != opts.clientId {
 					return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' does not match clientId"))
 				}
 				azp = s
 			}
-			.None => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' claim must be a string"))
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' claim must be a string"))
 		}
 	} else if claims.aud.Len() > 1 {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token with multiple audiences requires 'azp'"))
 	}
 
 	var nonce = ""
-	if claims.extra.Has("nonce") {
-		match claims.GetStr("nonce") {
-			.Some(s) => {
+	if let .Some(nonceVal) = claims.extra.Get("nonce") {
+		match nonceVal {
+			.Str(s) => {
 				nonce = s
 			}
-			.None => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'nonce' claim must be a string"))
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'nonce' claim must be a string"))
 		}
 	}
 	if opts.nonce.Len() > 0 {
@@ -143,12 +143,12 @@ pub fun ValidateOidcClaims(
 	}
 
 	var atHash = ""
-	if claims.extra.Has("at_hash") {
-		match claims.GetStr("at_hash") {
-			.Some(s) => {
+	if let .Some(atHashVal) = claims.extra.Get("at_hash") {
+		match atHashVal {
+			.Str(s) => {
 				atHash = s
 			}
-			.None => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'at_hash' claim must be a string"))
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'at_hash' claim must be a string"))
 		}
 		if opts.accessToken.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token has 'at_hash' but accessToken was not provided"))
