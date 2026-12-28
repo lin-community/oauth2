@@ -35,11 +35,15 @@ fun OAuthTestEdSeed2(t: ^testing.Test) -> List[U8] {
 }
 
 fun OAuthTestEdJwks(kid: String, x: String) -> String {
-	"{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + x + "\"}]}"
+	#"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":""# + kid + #"","use":"sig","alg":"EdDSA","x":""# + x + "\"}]}"
 }
 
 fun OAuthTestJwks(kid1: String, x1: String, kid2: String, x2: String) -> String {
-	"{\"keys\":[" + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid1 + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + x1 + "\"}," + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid2 + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + x2 + "\"}," + "{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"use\":\"sig\",\"n\":\"" + TEST_RSA_N_B64 + "\",\"e\":\"" + TEST_RSA_E_B64 + "\"}" + "]}"
+	#"{"keys":["# + #"{"kty":"OKP","crv":"Ed25519","kid":""# + kid1 +
+		#"","use":"sig","alg":"EdDSA","x":""# + x1 + "\"}," +
+		#"{"kty":"OKP","crv":"Ed25519","kid":""# + kid2 + #"","use":"sig","alg":"EdDSA","x":""# +
+		x2 + "\"}," + #"{"kty":"RSA","kid":"rsa-1","use":"sig","n":""# + TEST_RSA_N_B64 +
+		#"","e":""# + TEST_RSA_E_B64 + "\"}" + "]}"
 }
 
 fun OAuthTestConfig() -> OAuthConfig {
@@ -76,7 +80,13 @@ fun OAuthTestClaims() -> jwt.Claims {
 		exp: 2000000000
 		nbf: 1900000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz").WithStr("azp", "client-1")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	).WithStr(
+		"azp",
+		"client-1",
+	)
 }
 
 fun OAuthTestOidcOpts() -> OidcVerifyOptions {
@@ -112,7 +122,9 @@ fun OAuthTestFlipSigBit(token: String, pos: I64) -> String {
 		}
 		i += 1
 	}
-	if dot1 < 0 || dot2 < 0 { return token }
+	if dot1 < 0 || dot2 < 0 {
+		return token
+	}
 	let h = token.Slice(0, dot1)
 	let p = token.Slice(dot1 + 1, dot2)
 	let sig = match jwt.Base64UrlDecodeBytes(token.Slice(dot2 + 1, token.Len())) {
@@ -122,9 +134,11 @@ fun OAuthTestFlipSigBit(token: String, pos: I64) -> String {
 			e
 		}
 	}
-	if sig.Len() == 0 { return token }
+	if sig.Len() == 0 {
+		return token
+	}
 	let idx = if pos < sig.Len() { pos } else { sig.Len() - 1 }
-	sig.Set(idx, sig[idx] ^ 1 as U8)
+	sig.Set(idx, sig[idx] ^ (1 as U8))
 	"${h}.${p}.${jwt.Base64UrlEncodeBytes(sig)}"
 }
 
@@ -228,7 +242,11 @@ fun TestPkceS256Rfc7636StateAndNonce(t: ^testing.Test) {
 		.Ok(_) => {}
 		.Err(e) => t.Fail("matching state must verify: " + e.ToString())
 	}
-	let tampered = state.Slice(0, state.Len() - 1) + (if state.ByteAt(state.Len() - 1) == b'A' { "B" } else { "A" })
+	let tampered = state.Slice(0, state.Len() - 1) + (if state.ByteAt(state.Len() - 1) == b'A' {
+		"B"
+	} else {
+		"A"
+	})
 	match VerifyCallbackState(state, tampered) {
 		.Ok(_) => t.Fail("tampered state must be rejected")
 		.Err(e) => t.Equal(e.kind, OAuthErrorKind.InvalidState)
@@ -471,7 +489,10 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	t.Equal(dcVals.Get("client_secret"), "")
 
 	// Generic BuildTokenRequestForm with all grants + validation errors.
-	let genericReq = TokenRequest.New("refresh_token").WithClient("client-1", "").WithRefreshToken("r1").WithScope("openid")
+	let genericReq = TokenRequest.New("refresh_token")
+		.WithClient("client-1", "")
+		.WithRefreshToken("r1")
+		.WithScope("openid")
 	match BuildTokenRequestForm(genericReq) {
 		.Ok(f) => t.Assert(f.Contains("grant_type=refresh_token"), "generic refresh form missing grant_type")
 		.Err(e) => t.Fail(e.ToString())
@@ -495,7 +516,8 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 	if let .Ok(_) = BuildTokenRequestForm(unknownGrant) {
 		t.Fail("unsupported grant_type must be rejected")
 	}
-	let controlSecret = TokenRequest.New("client_credentials").WithClient("client-1", "bad\r\nsecret")
+	let controlSecret = TokenRequest.New("client_credentials")
+		.WithClient("client-1", "bad\r\nsecret")
 	if let .Ok(_) = BuildTokenRequestForm(controlSecret) {
 		t.Fail("control chars in clientSecret must be rejected")
 	}
@@ -503,7 +525,7 @@ fun TestAuthorizationUrlAndTokenRequestForms(t: ^testing.Test) {
 
 @Test
 fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
-	let okBody = "{\"access_token\":\"tok-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"ref-1\",\"scope\":\"openid profile\",\"id_token\":\"id-1\"}"
+	let okBody = #"{"access_token":"tok-1","token_type":"Bearer","expires_in":3600,"refresh_token":"ref-1","scope":"openid profile","id_token":"id-1"}"#
 	let ts = match ParseTokenResponse(200, okBody, 1000) {
 		.Ok(v) => v
 		.Err(e) => {
@@ -525,7 +547,7 @@ fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
 	t.Equal(ts.BearerHeader(), "Bearer tok-1")
 
 	// Missing expires_in/refresh_token and negative now.
-	match ParseTokenResponse(200, "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}", -1) {
+	match ParseTokenResponse(200, #"{"access_token":"a","token_type":"Bearer"}"#, -1) {
 		.Ok(v) => {
 			t.Equal(v.expiresIn, 0)
 			t.Equal(v.expiresAtUnixSec, 0)
@@ -537,9 +559,12 @@ fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
 	}
 
 	// RFC 6749 error mappings.
-	let errCodes: List[String] = ["invalid_grant", "invalid_client", "slow_down", "authorization_pending", "access_denied", "invalid_request", "invalid_scope"]
+	let errCodes: List[String] = [
+		"invalid_grant", "invalid_client", "slow_down", "authorization_pending", "access_denied",
+		"invalid_request", "invalid_scope",
+	]
 	for code in errCodes {
-		let body = "{\"error\":\"" + code + "\",\"error_description\":\"desc-" + code + "\"}"
+		let body = #"{"error":""# + code + #"","error_description":"desc-"# + code + "\"}"
 		match ParseTokenResponse(400, body, 1000) {
 			.Ok(_) => t.Fail("error response '${code}' must not parse as success")
 			.Err(e) => {
@@ -552,15 +577,15 @@ fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
 			}
 		}
 	}
-	match ParseTokenResponse(400, "{\"error\":\"slow_down\"}", 1000) {
+	match ParseTokenResponse(400, #"{"error":"slow_down"}"#, 1000) {
 		.Ok(_) => t.Fail("slow_down must error")
 		.Err(e) => t.Assert(e.IsRetryable(), "slow_down must be retryable")
 	}
-	match ParseTokenResponse(400, "{\"error\":\"authorization_pending\"}", 1000) {
+	match ParseTokenResponse(400, #"{"error":"authorization_pending"}"#, 1000) {
 		.Ok(_) => t.Fail("authorization_pending must error")
 		.Err(e) => t.Assert(e.IsRetryable(), "authorization_pending must be retryable")
 	}
-	match ParseTokenResponse(400, "{\"error\":\"invalid_grant\"}", 1000) {
+	match ParseTokenResponse(400, #"{"error":"invalid_grant"}"#, 1000) {
 		.Ok(_) => t.Fail("invalid_grant must error")
 		.Err(e) => t.Assert(!e.IsRetryable(), "invalid_grant must not be retryable")
 	}
@@ -574,7 +599,21 @@ fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
 	}
 
 	// Malformed 2xx responses.
-	let bad200: List[String] = ["", "not json", "[]", "{}", "{\"access_token\":\"\",\"token_type\":\"Bearer\"}", "{\"access_token\":123,\"token_type\":\"Bearer\"}", "{\"access_token\":\"a\"}", "{\"access_token\":\"a\",\"token_type\":\"\"}", "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":\"3600\"}", "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":-1}", "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"refresh_token\":7}", "{\"access_token\":\"a\",\"access_token\":\"b\",\"token_type\":\"Bearer\"}", "{\"access_token\":\"a\",\"token_type\":\"Bearer\"} trailing"]
+	let bad200: List[String] = [
+		"",
+		"not json",
+		"[]",
+		"{}",
+		#"{"access_token":"","token_type":"Bearer"}"#,
+		#"{"access_token":123,"token_type":"Bearer"}"#,
+		#"{"access_token":"a"}"#,
+		#"{"access_token":"a","token_type":""}"#,
+		#"{"access_token":"a","token_type":"Bearer","expires_in":"3600"}"#,
+		#"{"access_token":"a","token_type":"Bearer","expires_in":-1}"#,
+		#"{"access_token":"a","token_type":"Bearer","refresh_token":7}"#,
+		#"{"access_token":"a","access_token":"b","token_type":"Bearer"}"#,
+		#"{"access_token":"a","token_type":"Bearer"} trailing"#,
+	]
 	for bad in bad200 {
 		if let .Ok(_) = ParseTokenResponse(200, bad, 1000) {
 			t.Fail("malformed token response must be rejected: " + bad)
@@ -595,7 +634,7 @@ fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
 	}
 
 	// Discovery parsing.
-	let discBody = "{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/authorize\",\"token_endpoint\":\"https://issuer.example/token\",\"jwks_uri\":\"https://issuer.example/jwks\",\"userinfo_endpoint\":\"https://issuer.example/userinfo\",\"end_session_endpoint\":\"https://issuer.example/logout\",\"scopes_supported\":[\"openid\",\"profile\"],\"response_types_supported\":[\"code\"],\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\"]}"
+	let discBody = #"{"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","jwks_uri":"https://issuer.example/jwks","userinfo_endpoint":"https://issuer.example/userinfo","end_session_endpoint":"https://issuer.example/logout","scopes_supported":["openid","profile"],"response_types_supported":["code"],"token_endpoint_auth_methods_supported":["client_secret_basic"]}"#
 	let disc = match ParseDiscovery(discBody) {
 		.Ok(d) => d
 		.Err(e) => {
@@ -620,7 +659,18 @@ fun TestParseTokenResponseDiscoveryAndErrors(t: ^testing.Test) {
 		.Ok(_) => t.Fail("issuer mismatch must be rejected")
 		.Err(e) => t.Equal(e.kind, OAuthErrorKind.Discovery)
 	}
-	let badDisc: List[String] = ["", "not json", "{}", "{\"issuer\":\"http://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"https://issuer.example/j\"}", "{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"http://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"https://issuer.example/j\"}", "{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"http://issuer.example/j\"}", "{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"https://issuer.example/j\",\"userinfo_endpoint\":\"http://issuer.example/u\"}", "{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"https://issuer.example/j\",\"scopes_supported\":\"openid\"}", "{\"issuer\":\"https://issuer.example\",\"authorization_endpoint\":\"https://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"https://issuer.example/j\",\"scopes_supported\":[1]}", "{\"issuer\":123,\"authorization_endpoint\":\"https://issuer.example/a\",\"token_endpoint\":\"https://issuer.example/t\",\"jwks_uri\":\"https://issuer.example/j\"}"]
+	let badDisc: List[String] = [
+		"",
+		"not json",
+		"{}",
+		#"{"issuer":"http://issuer.example","authorization_endpoint":"https://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"https://issuer.example/j"}"#,
+		#"{"issuer":"https://issuer.example","authorization_endpoint":"http://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"https://issuer.example/j"}"#,
+		#"{"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"http://issuer.example/j"}"#,
+		#"{"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"https://issuer.example/j","userinfo_endpoint":"http://issuer.example/u"}"#,
+		#"{"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"https://issuer.example/j","scopes_supported":"openid"}"#,
+		#"{"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"https://issuer.example/j","scopes_supported":[1]}"#,
+		#"{"issuer":123,"authorization_endpoint":"https://issuer.example/a","token_endpoint":"https://issuer.example/t","jwks_uri":"https://issuer.example/j"}"#,
+	]
 	for bad in badDisc {
 		if let .Ok(_) = ParseDiscovery(bad) {
 			t.Fail("malformed discovery must be rejected: " + bad)

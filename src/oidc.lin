@@ -9,7 +9,10 @@ const I64_MAX_VAL: I64 = 9223372036854775807
 
 fun MapJwtVerifyError(err: jwt.JwtError) -> OAuthError {
 	let message = err.message
-	if err.kind == .InvalidAlgorithm || message.Contains("none") || message.Contains("algorithm") || message.Contains("key type") || message.Contains("conflict") || message.Contains("crit") || message.Contains("kid") || message.Contains("JWK") {
+	if err.kind == .InvalidAlgorithm || message.Contains("none") ||
+			message.Contains("algorithm") || message.Contains("key type") ||
+			message.Contains("conflict") || message.Contains("crit") || message.Contains("kid") ||
+			message.Contains("JWK") {
 		return OAuthError.New(.SecurityViolation, "oauth2: ID token rejected: " + message)
 	}
 	OAuthError.New(.InvalidToken, "oauth2: ID token verification failed: " + message)
@@ -17,7 +20,9 @@ fun MapJwtVerifyError(err: jwt.JwtError) -> OAuthError {
 
 fun JwsAlgInListOidc(alg: jwt.JwsAlg, list: List[jwt.JwsAlg]) -> Bool {
 	for item in list {
-		if item.Equals(alg) { return true }
+		if item.Equals(alg) {
+			return true
+		}
 	}
 	false
 }
@@ -52,7 +57,11 @@ pub fun ComputeAtHash(alg: jwt.JwsAlg, accessToken: String) -> String {
 /// has multiple values (or whenever `azp` is present), required `sub`/`exp`/`iat`,
 /// `exp`/`nbf`/`iat` clock-skew checks, constant-time `nonce` equality when
 /// `opts.nonce` is non-empty, and `at_hash` when present.
-pub fun ValidateOidcClaims(decoded: jwt.JwsDecodedToken, opts: OidcVerifyOptions, nowUnixSec: I64) -> OidcClaims ! OAuthError {
+pub fun ValidateOidcClaims(
+	decoded: jwt.JwsDecodedToken,
+	opts: OidcVerifyOptions,
+	nowUnixSec: I64,
+) -> OidcClaims ! OAuthError {
 	if opts.issuer.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: OIDC issuer must not be empty"))
 	}
@@ -115,7 +124,11 @@ pub fun ValidateOidcClaims(decoded: jwt.JwsDecodedToken, opts: OidcVerifyOptions
 	if !decoded.hasIat {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token missing 'iat' claim"))
 	}
-	let now = if nowUnixSec < 0 { jwt.NowUnixSec() } else { nowUnixSec }
+	let now = if nowUnixSec < 0 {
+		jwt.NowUnixSec()
+	} else {
+		nowUnixSec
+	}
 	let skew = opts.clockSkewSec
 	if claims.exp <= I64_MAX_VAL - skew && now >= claims.exp + skew {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token has expired (exp)"))
@@ -181,9 +194,18 @@ fun ValidateOidcVerifyOptions(opts: OidcVerifyOptions) -> Unit ! OAuthError {
 }
 
 /// Verifies an OIDC ID Token against `jwks` and validates all OIDC Core 1.0 claims.
-pub fun VerifyOidcIdToken(idToken: String, jwks: jwt.JwkSet, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> OidcClaims ! OAuthError {
+pub fun VerifyOidcIdToken(
+	idToken: String,
+	jwks: jwt.JwkSet,
+	oidcOpts: OidcVerifyOptions,
+	nowUnixSec: I64,
+) -> OidcClaims ! OAuthError {
 	try ValidateOidcVerifyOptions(oidcOpts)
-	let now = if nowUnixSec < 0 { jwt.NowUnixSec() } else { nowUnixSec }
+	let now = if nowUnixSec < 0 {
+		jwt.NowUnixSec()
+	} else {
+		nowUnixSec
+	}
 	let jwtOpts = jwt.JwsVerifyOptions{
 		issuer: oidcOpts.issuer
 		audience: oidcOpts.clientId
@@ -321,7 +343,12 @@ def JwksCache {
 
 	/// Finds a key by `kid`, refreshing via `fetcher` when TTL expired or the kid is
 	/// unknown, subject to the `minRefreshIntervalSec` cooldown.
-	pub fun FindOrRefresh(self, kid: String, nowUnixSec: I64, fetcher: () -> jwt.JwkSet ! OAuthError) -> jwt.Jwk ! OAuthError {
+	pub fun FindOrRefresh(
+		self,
+		kid: String,
+		nowUnixSec: I64,
+		fetcher: () -> jwt.JwkSet ! OAuthError,
+	) -> jwt.Jwk ! OAuthError {
 		if kid.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidToken, "oauth2: empty kid cannot be looked up in JWKS cache"))
 		}
@@ -330,7 +357,11 @@ def JwksCache {
 		defer {
 			UnlockJwksCache(state)
 		}
-		let now = if nowUnixSec < 0 { jwt.NowUnixSec() } else { nowUnixSec }
+		let now = if nowUnixSec < 0 {
+			jwt.NowUnixSec()
+		} else {
+			nowUnixSec
+		}
 		let opts = (*state).opts
 		let fetchedAt = (*state).fetchedAtUnixSec
 		let lastAttempt = (*state).lastRefreshAttemptUnixSec
@@ -372,7 +403,14 @@ def JwksCache {
 	}
 
 	/// Verifies a JWS token using a key from the cache, refreshing on unknown `kid`.
-	pub fun VerifyToken(self, token: String, allowedAlgs: List[jwt.JwsAlg], opts: jwt.JwsVerifyOptions, nowUnixSec: I64, fetcher: () -> jwt.JwkSet ! OAuthError) -> jwt.JwsDecodedToken ! OAuthError {
+	pub fun VerifyToken(
+		self,
+		token: String,
+		allowedAlgs: List[jwt.JwsAlg],
+		opts: jwt.JwsVerifyOptions,
+		nowUnixSec: I64,
+		fetcher: () -> jwt.JwkSet ! OAuthError,
+	) -> jwt.JwsDecodedToken ! OAuthError {
 		if allowedAlgs.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: allowedAlgs must not be empty"))
 		}
@@ -391,7 +429,10 @@ def JwksCache {
 		}
 		let jwk = try self.FindOrRefresh(header.kid, nowUnixSec, fetcher)
 		if jwk.alg.Len() > 0 && jwk.alg != header.alg.ToString() {
-			return .Err(OAuthError.New(.SecurityViolation, "oauth2: JWK alg '${jwk.alg}' conflicts with token alg '${header.alg.ToString()}'"))
+			return .Err(OAuthError.New(
+				.SecurityViolation,
+				"oauth2: JWK alg '${jwk.alg}' conflicts with token alg '${header.alg.ToString()}'",
+			))
 		}
 		match jwt.VerifyWithKey(token, jwk.key, allowedAlgs, opts) {
 			.Ok(d) => .Ok(d)
@@ -401,9 +442,19 @@ def JwksCache {
 }
 
 /// Verifies an OIDC ID token using `cache` for JWKS lookup/rotation and validates all claims.
-pub fun VerifyOidcIdTokenWithCache(idToken: String, cache: JwksCache, oidcOpts: OidcVerifyOptions, nowUnixSec: I64, fetcher: () -> jwt.JwkSet ! OAuthError) -> OidcClaims ! OAuthError {
+pub fun VerifyOidcIdTokenWithCache(
+	idToken: String,
+	cache: JwksCache,
+	oidcOpts: OidcVerifyOptions,
+	nowUnixSec: I64,
+	fetcher: () -> jwt.JwkSet ! OAuthError,
+) -> OidcClaims ! OAuthError {
 	try ValidateOidcVerifyOptions(oidcOpts)
-	let now = if nowUnixSec < 0 { jwt.NowUnixSec() } else { nowUnixSec }
+	let now = if nowUnixSec < 0 {
+		jwt.NowUnixSec()
+	} else {
+		nowUnixSec
+	}
 	let jwtOpts = jwt.JwsVerifyOptions{
 		issuer: oidcOpts.issuer
 		audience: oidcOpts.clientId

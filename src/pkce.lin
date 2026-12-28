@@ -43,19 +43,29 @@ pub fun VerifyNonce(expectedNonce: String, receivedNonce: String) -> Unit ! OAut
 }
 
 fun IsPkceUnreserved(b: U8) -> Bool {
-	if b >= b'A' && b <= b'Z' { return true }
-	if b >= b'a' && b <= b'z' { return true }
-	if b >= b'0' && b <= b'9' { return true }
+	if b >= b'A' && b <= b'Z' {
+		return true
+	}
+	if b >= b'a' && b <= b'z' {
+		return true
+	}
+	if b >= b'0' && b <= b'9' {
+		return true
+	}
 	b == b'-' || b == b'.' || b == b'_' || b == b'~'
 }
 
 /// Returns `true` when `verifier` is a valid RFC 7636 PKCE code verifier
 /// (43..128 characters from `[A-Za-z0-9-._~]`).
 pub fun IsValidPkceVerifier(verifier: String) -> Bool {
-	if verifier.Len() < 43 || verifier.Len() > 128 { return false }
+	if verifier.Len() < 43 || verifier.Len() > 128 {
+		return false
+	}
 	var i: I64 = 0
 	for i < verifier.Len() {
-		if !IsPkceUnreserved(verifier.ByteAt(i)) { return false }
+		if !IsPkceUnreserved(verifier.ByteAt(i)) {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -63,7 +73,9 @@ pub fun IsValidPkceVerifier(verifier: String) -> Bool {
 
 /// Returns `true` when `challenge` is a 43-character unpadded Base64URL S256 challenge.
 pub fun IsValidPkceS256Challenge(challenge: String) -> Bool {
-	if challenge.Len() != 43 { return false }
+	if challenge.Len() != 43 {
+		return false
+	}
 	var i: I64 = 0
 	for i < challenge.Len() {
 		let b = challenge.ByteAt(i)
@@ -102,7 +114,7 @@ fun PkceFromRandom32(random32: List[U8]) -> PkcePair ! OAuthError {
 ///
 /// Only `S256` is produced; the downgraded `plain` method is never offered.
 pub fun GeneratePkceS256() -> PkcePair ! OAuthError {
-	match rand.RandomBytes(32) {
+	match rand.Bytes(32) {
 		.Ok(bytes) => PkceFromRandom32(bytes)
 		.Err(e) => .Err(OAuthError.New(.Network, "oauth2: CSPRNG failed: " + e.message))
 	}
@@ -121,7 +133,7 @@ pub fun GeneratePkceS256WithRng(var rng: rand.Rng) -> PkcePair ! OAuthError {
 		let word = rng.NextU64()
 		var j: I64 = 0
 		for j < 8 {
-			bytes.Push((word >> (j * 8) as U64 & 0xFF as U64) as U8)
+			bytes.Push(((word >> ((j * 8) as U64)) & (0xFF as U64)) as U8)
 			j += 1
 		}
 		i += 1
@@ -131,7 +143,7 @@ pub fun GeneratePkceS256WithRng(var rng: rand.Rng) -> PkcePair ! OAuthError {
 
 /// Generates a 256-bit Base64URL random token (43 characters) from OS CSPRNG.
 pub fun GenerateRandomToken() -> String ! OAuthError {
-	match rand.RandomBytes(32) {
+	match rand.Bytes(32) {
 		.Ok(bytes) => .Ok(encoding.Base64UrlEncode(bytes.AsSlice()))
 		.Err(e) => .Err(OAuthError.New(.Network, "oauth2: CSPRNG failed: " + e.message))
 	}

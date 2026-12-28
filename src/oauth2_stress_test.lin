@@ -30,15 +30,27 @@ fun StressEdClaims(kidNonce: String) -> jwt.Claims {
 		exp: 2000000000
 		nbf: 1900000000
 		iat: 1900000000
-	}.WithStr("nonce", kidNonce).WithStr("azp", "client-1")
+	}.WithStr(
+		"nonce",
+		kidNonce,
+	).WithStr(
+		"azp",
+		"client-1",
+	)
 }
 
 fun StressJwks2(kid1: String, kid2: String) -> String {
-	"{\"keys\":[" + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid1 + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X1 + "\"}," + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"" + kid2 + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X2 + "\"}" + "]}"
+	#"{"keys":["# + #"{"kty":"OKP","crv":"Ed25519","kid":""# + kid1 +
+		#"","use":"sig","alg":"EdDSA","x":""# + STRESS_ED_X1 + "\"}," +
+		#"{"kty":"OKP","crv":"Ed25519","kid":""# + kid2 + #"","use":"sig","alg":"EdDSA","x":""# +
+		STRESS_ED_X2 + "\"}" + "]}"
 }
 
 fun StressJwksEdRsa() -> String {
-	"{\"keys\":[" + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X1 + "\"}," + "{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"use\":\"sig\",\"n\":\"" + STRESS_RSA_N_B64 + "\",\"e\":\"" + STRESS_RSA_E_B64 + "\"}" + "]}"
+	#"{"keys":["# +
+		#"{"kty":"OKP","crv":"Ed25519","kid":"ed-1","use":"sig","alg":"EdDSA","x":""# +
+		STRESS_ED_X1 + "\"}," + #"{"kty":"RSA","kid":"rsa-1","use":"sig","n":""# +
+		STRESS_RSA_N_B64 + #"","e":""# + STRESS_RSA_E_B64 + "\"}" + "]}"
 }
 
 fun StressFlipSig(token: String, pos: I64) -> String {
@@ -55,7 +67,9 @@ fun StressFlipSig(token: String, pos: I64) -> String {
 		}
 		i += 1
 	}
-	if dot1 < 0 || dot2 < 0 { return token }
+	if dot1 < 0 || dot2 < 0 {
+		return token
+	}
 	let h = token.Slice(0, dot1)
 	let p = token.Slice(dot1 + 1, dot2)
 	let sig = match jwt.Base64UrlDecodeBytes(token.Slice(dot2 + 1, token.Len())) {
@@ -65,9 +79,11 @@ fun StressFlipSig(token: String, pos: I64) -> String {
 			e
 		}
 	}
-	if sig.Len() == 0 { return token }
+	if sig.Len() == 0 {
+		return token
+	}
 	let idx = if pos < sig.Len() { pos } else { sig.Len() - 1 }
-	sig.Set(idx, sig[idx] ^ 1 as U8)
+	sig.Set(idx, sig[idx] ^ (1 as U8))
 	"${h}.${p}.${jwt.Base64UrlEncodeBytes(sig)}"
 }
 
@@ -84,7 +100,7 @@ fun TestStressJwksCacheConcurrentLookupAndRotation(t: ^testing.Test) {
 		}
 	}
 	// Start with only k1 to force a real rotation refresh when k2 appears.
-	let jwksK1Only = match jwt.ParseJwkSet("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + STRESS_ED_X1 + "\"}]}") {
+	let jwksK1Only = match jwt.ParseJwkSet(#"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"k1","use":"sig","alg":"EdDSA","x":""# + STRESS_ED_X1 + "\"}]}") {
 		.Ok(s) => s
 		.Err(e) => {
 			t.Fail(e.ToString())
@@ -170,7 +186,13 @@ fun TestStressJwtEdDsaAndRs256VerifyBatch(t: ^testing.Test) {
 		exp: 2000000000
 		nbf: 1900000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-ed-1").WithStr("azp", "client-1")
+	}.WithStr(
+		"nonce",
+		"nonce-ed-1",
+	).WithStr(
+		"azp",
+		"client-1",
+	)
 	let edToken = match jwt.SignEdDsa(edClaims, seed1, "ed-1") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -224,7 +246,11 @@ fun TestStressJwtEdDsaAndRs256VerifyBatch(t: ^testing.Test) {
 	var j: I64 = 0
 	for j < 100 {
 		let tamper = j % 5 == 0
-		let tok = if tamper { rsaBad } else { STRESS_RSA_TOKEN_RS256 }
+		let tok = if tamper {
+			rsaBad
+		} else {
+			STRESS_RSA_TOKEN_RS256
+		}
 		match VerifyOidcIdToken(tok, jwks, rsaOpts, 1950000000) {
 			.Ok(c) => {
 				if !tamper && c.sub == "rsa-user-1" {

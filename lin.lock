@@ -9,6 +9,7 @@ rev = "3aaae11504e811506b6e16b33d587a4a787a120d"
 pkg = "lin-community/crypto"
 version = "0.3.0"
 registry = "https://linlang-dev.github.io/packages"
+deps = ["hmac"]
 
 [[package]]
 name = "hmac"
@@ -27,6 +28,7 @@ rev = "7cd84b6f0b18673050a97e7bb642ed2cabbb62df"
 pkg = "lin-community/jwt"
 version = "0.4.0"
 registry = "https://linlang-dev.github.io/packages"
+deps = ["crypto", "hmac", "tls"]
 
 [[package]]
 name = "pqc"
@@ -45,6 +47,7 @@ rev = "b68aadee0623f952e798248445e3d286effe41b2"
 pkg = "lin-community/tls"
 version = "0.3.6"
 registry = "https://linlang-dev.github.io/packages"
+deps = ["crypto", "pqc"]
 
 [[package]]
 name = "url"

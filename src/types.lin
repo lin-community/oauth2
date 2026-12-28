@@ -64,7 +64,14 @@ def OAuthConfig {
 	}
 
 	/// Creates a configuration with the core endpoints and client identity.
-	pub fun New(issuer: String, authorizationEndpoint: String, tokenEndpoint: String, jwksUri: String, clientId: String, redirectUri: String) -> OAuthConfig {
+	pub fun New(
+		issuer: String,
+		authorizationEndpoint: String,
+		tokenEndpoint: String,
+		jwksUri: String,
+		clientId: String,
+		redirectUri: String,
+	) -> OAuthConfig {
 		OAuthConfig{
 			issuer: issuer
 			authorizationEndpoint: authorizationEndpoint
@@ -98,7 +105,7 @@ def OAuthConfig {
 
 	/// Returns the space-delimited OAuth `scope` string.
 	pub fun ScopeString(self) -> String {
-		var sb = StringBuilder.New()
+		let sb = StringBuilder.New()
 		var first = true
 		for s in self.scopes {
 			if !first {
@@ -126,7 +133,9 @@ pub struct TokenSet {
 def TokenSet {
 	/// Returns `true` when an `expires_in` was provided and `nowUnixSec` is at/after expiry.
 	pub fun IsExpiredAt(self, nowUnixSec: I64) -> Bool {
-		if self.expiresAtUnixSec <= 0 { return false }
+		if self.expiresAtUnixSec <= 0 {
+			return false
+		}
 		nowUnixSec >= self.expiresAtUnixSec
 	}
 

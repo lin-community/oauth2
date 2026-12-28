@@ -64,11 +64,19 @@ def OAuthError {
 
 	/// Returns `true` for transient token-endpoint errors that callers may retry later.
 	pub fun IsRetryable(self) -> Bool {
-		if self.kind == .Network { return true }
+		if self.kind == .Network {
+			return true
+		}
 		if self.kind == .TokenEndpoint {
-			if self.oauthError == "slow_down" { return true }
-			if self.oauthError == "authorization_pending" { return true }
-			if self.oauthError == "temporarily_unavailable" { return true }
+			if self.oauthError == "slow_down" {
+				return true
+			}
+			if self.oauthError == "authorization_pending" {
+				return true
+			}
+			if self.oauthError == "temporarily_unavailable" {
+				return true
+			}
 		}
 		false
 	}
@@ -78,7 +86,9 @@ def OAuthError: ToString {
 	/// Formats as `"oauth2 [<Kind>]: <message>"` plus an optional `[<oauthError>]` suffix.
 	pub fun ToString(self) -> String {
 		let base = "oauth2 [" + self.KindName() + "]: " + self.message
-		if self.oauthError.Len() > 0 { return base + " (" + self.oauthError + ")" }
+		if self.oauthError.Len() > 0 {
+			return base + " (" + self.oauthError + ")"
+		}
 		base
 	}
 }

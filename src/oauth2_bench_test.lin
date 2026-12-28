@@ -41,7 +41,8 @@ fun BenchOauthConfig() -> OAuthConfig {
 }
 
 fun BenchOauthJwks() -> jwt.JwkSet {
-	let json = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + BENCH_ED_X1 + "\"}]}"
+	let json = #"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"ed-1","use":"sig","alg":"EdDSA","x":""# +
+		BENCH_ED_X1 + "\"}]}"
 	match jwt.ParseJwkSet(json) {
 		.Ok(s) => s
 		.Err(e) => panic ("oauth2 bench: ParseJwkSet failed: " + e.ToString())
@@ -57,7 +58,13 @@ fun BenchOauthToken() -> String {
 		exp: 2000000000
 		nbf: 1900000000
 		iat: 1900000000
-	}.WithStr("nonce", "bench-nonce").WithStr("azp", "client-1")
+	}.WithStr(
+		"nonce",
+		"bench-nonce",
+	).WithStr(
+		"azp",
+		"client-1",
+	)
 	match jwt.SignEdDsa(claims, seed, "ed-1") {
 		.Ok(tok) => tok
 		.Err(e) => panic ("oauth2 bench: SignEdDsa failed: " + e.ToString())
@@ -66,12 +73,12 @@ fun BenchOauthToken() -> String {
 
 @Bench
 fun BenchGeneratePkceS256(b: ^testing.Bench) {
-	b.Iter(() => {
+	b.Iter { =>
 		match GeneratePkceS256() {
 			.Ok(p) => b.Keep(p.challenge)
 			.Err(e) => panic ("oauth2 bench: GeneratePkceS256 failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
@@ -81,12 +88,12 @@ fun BenchBuildAuthUrlWithPkce(b: ^testing.Bench) {
 	let state = "state-bench-0123456789abcdefghijklmnopqrstuvwxyz"
 	let nonce = "nonce-bench-0123456789abcdefghijklmnopqrstuvwxyz"
 	let extra: Map[String, String] = ["prompt": "consent"]
-	b.Iter(() => {
+	b.Iter { =>
 		match BuildAuthorizationUrl(cfg, state, nonce, pkce.challenge, extra) {
 			.Ok(u) => b.Keep(u)
 			.Err(e) => panic ("oauth2 bench: BuildAuthorizationUrl failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
@@ -111,24 +118,24 @@ fun BenchVerifyOidcClaims(b: ^testing.Bench) {
 		.Ok(d) => d
 		.Err(e) => panic ("oauth2 bench: setup VerifyWithJwks failed: " + e.ToString())
 	}
-	b.Iter(() => {
+	b.Iter { =>
 		match ValidateOidcClaims(decoded, oidcOpts, 1950000000) {
 			.Ok(c) => b.Keep(c.sub)
 			.Err(e) => panic ("oauth2 bench: ValidateOidcClaims failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
 fun BenchParseTokenResponse(b: ^testing.Bench) {
-	let body = "{\"access_token\":\"bench-access-token\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"bench-refresh-token\",\"scope\":\"openid profile\",\"id_token\":\"header.payload.signature\"}"
+	let body = #"{"access_token":"bench-access-token","token_type":"Bearer","expires_in":3600,"refresh_token":"bench-refresh-token","scope":"openid profile","id_token":"header.payload.signature"}"#
 	b.SetBytes(body.Len())
-	b.Iter(() => {
+	b.Iter { =>
 		match ParseTokenResponse(200, body, 1900000000) {
 			.Ok(ts) => b.Keep(ts.accessToken)
 			.Err(e) => panic ("oauth2 bench: ParseTokenResponse failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
@@ -136,12 +143,12 @@ fun BenchJwksCacheLookup(b: ^testing.Bench) {
 	let jwks = BenchOauthJwks()
 	let cache = JwksCache.NewAt(jwks, JwksCacheOptions{ ttlSec: 300; minRefreshIntervalSec: 30 }, 1000)
 	let fetcher: () -> jwt.JwkSet ! OAuthError = () => { .Ok(jwks) }
-	b.Iter(() => {
+	b.Iter { =>
 		match cache.FindOrRefresh("ed-1", 1500, fetcher) {
 			.Ok(k) => b.Keep(k.kid)
 			.Err(e) => panic ("oauth2 bench: FindOrRefresh failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
@@ -154,10 +161,10 @@ fun BenchVerifyOidcIdTokenEdDsa(b: ^testing.Bench) {
 		nonce: "bench-nonce"
 		clockSkewSec: 60
 	}
-	b.Iter(() => {
+	b.Iter { =>
 		match VerifyOidcIdToken(token, jwks, oidcOpts, 1950000000) {
 			.Ok(c) => b.Keep(c.sub)
 			.Err(e) => panic ("oauth2 bench: VerifyOidcIdToken failed: " + e.ToString())
 		}
-	})
+	}
 }

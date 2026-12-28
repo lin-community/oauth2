@@ -22,7 +22,9 @@ fun NetHexSeed(t: ^testing.Test) -> List[U8] {
 fun NetFindSeq(buf: List[U8], start: I64, pat: List[U8]) -> I64 {
 	let n = buf.Len()
 	let m = pat.Len()
-	if m == 0 || n < m { return -1 }
+	if m == 0 || n < m {
+		return -1
+	}
 	var i = if start < 0 { 0 } else { start }
 	for i + m <= n {
 		var ok = true
@@ -34,7 +36,9 @@ fun NetFindSeq(buf: List[U8], start: I64, pat: List[U8]) -> I64 {
 			}
 			j += 1
 		}
-		if ok { return i }
+		if ok {
+			return i
+		}
 		i += 1
 	}
 	-1
@@ -70,7 +74,9 @@ fun NetFindHeaderContentLength(buf: List[U8], headerEnd: I64) -> I64 {
 			var val: I64 = 0
 			for pos < headerEnd {
 				let b = buf[pos]
-				if b < b'0' || b > b'9' { break }
+				if b < b'0' || b > b'9' {
+					break
+				}
 				val = val * 10 + (b - b'0') as I64
 				pos += 1
 			}
@@ -101,7 +107,9 @@ fun NetReadRequest(var stream: tls.TlsStream) -> struct(String, String) ! String
 	let contentLen = NetFindHeaderContentLength(buf, hdrEnd)
 	for buf.Len() < headerLen + contentLen {
 		let chunk = try stream.Read(4096)
-		if chunk.Len() == 0 { break }
+		if chunk.Len() == 0 {
+			break
+		}
 		buf.AppendAll(chunk)
 	}
 	let lineEndRaw = NetFindSeq(buf, 0, crlf)
@@ -114,7 +122,13 @@ fun NetReadRequest(var stream: tls.TlsStream) -> struct(String, String) ! String
 	.Ok(.(requestLine, body))
 }
 
-fun NetOidcServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig, discoveryJson: String, jwksJson: String, tokenJson: String) -> Bool {
+fun NetOidcServer(
+	listener: net.TcpListener,
+	srvCfg: tls.TlsServerConfig,
+	discoveryJson: String,
+	jwksJson: String,
+	tokenJson: String,
+) -> Bool {
 	var handled: I64 = 0
 	for handled < 3 {
 		let tcp = match listener.Accept() {
@@ -145,9 +159,10 @@ fun NetOidcServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig, discov
 		} else if line.StartsWith("GET /jwks ") {
 			body = jwksJson
 		} else if line.StartsWith("POST /token ") {
-			if !bodyIn.Contains("grant_type=authorization_code") || !bodyIn.Contains("code=code-1") || !bodyIn.Contains("code_verifier=") {
+			if !bodyIn.Contains("grant_type=authorization_code") ||
+					!bodyIn.Contains("code=code-1") || !bodyIn.Contains("code_verifier=") {
 				status = "400 Bad Request"
-				body = "{\"error\":\"invalid_request\"}"
+				body = #"{"error":"invalid_request"}"#
 			} else {
 				body = tokenJson
 			}
@@ -155,7 +170,8 @@ fun NetOidcServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig, discov
 			status = "404 Not Found"
 			body = "{}"
 		}
-		let resp = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.Len().ToString() + "\r\nConnection: close\r\n\r\n" + body
+		let resp = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " +
+			body.Len().ToString() + "\r\nConnection: close\r\n\r\n" + body
 		match conn.WriteString(resp) {
 			.Ok(_) => {}
 			.Err(_) => {
@@ -191,7 +207,11 @@ fun NetAbuseServer(listener: net.TcpListener, srvCfg: tls.TlsServerConfig) -> Bo
 				return false
 			}
 		}
-		let resp = if handled == 0 { "HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" } else { "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 300000\r\nConnection: close\r\n\r\n" }
+		let resp = if handled == 0 {
+			"HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+		} else {
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 300000\r\nConnection: close\r\n\r\n"
+		}
 		match conn.WriteString(resp) {
 			.Ok(_) => {}
 			.Err(_) => {
@@ -249,7 +269,10 @@ fun TestLoopbackTls13OidcDiscoveryJwksAndTokenExchange(t: ^testing.Test) {
 		exp: 2000000000
 		nbf: 1900000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-net").WithStr("azp", "client-1").WithStr("at_hash", atHash)
+	}
+		.WithStr("nonce", "nonce-net")
+		.WithStr("azp", "client-1")
+		.WithStr("at_hash", atHash)
 	let idToken = match jwt.SignEdDsa(claims, seed, "ed-net") {
 		.Ok(v) => v
 		.Err(e) => {
@@ -257,10 +280,16 @@ fun TestLoopbackTls13OidcDiscoveryJwksAndTokenExchange(t: ^testing.Test) {
 			return
 		}
 	}
-	let jwksJson = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-net\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + NET_ED_X1 + "\"}]}"
-	let discoveryJson = "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\",\"token_endpoint\":\"" + issuer + "/token\",\"jwks_uri\":\"" + issuer + "/jwks\"}"
-	let tokenJson = "{\"access_token\":\"" + accessToken + "\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"refresh-net\",\"id_token\":\"" + idToken + "\"}"
-	let srvTask = spawn { NetOidcServer(listener, srvCfg, discoveryJson, jwksJson, tokenJson) }
+	let jwksJson = #"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"ed-net","use":"sig","alg":"EdDSA","x":""# +
+		NET_ED_X1 + "\"}]}"
+	let discoveryJson = #"{"issuer":""# + issuer + #"","authorization_endpoint":""# + issuer +
+		#"/authorize","token_endpoint":""# + issuer + #"/token","jwks_uri":""# + issuer + "/jwks\"}"
+	let tokenJson = #"{"access_token":""# + accessToken +
+		#"","token_type":"Bearer","expires_in":3600,"refresh_token":"refresh-net","id_token":""# +
+		idToken + "\"}"
+	let srvTask = spawn {
+		NetOidcServer(listener, srvCfg, discoveryJson, jwksJson, tokenJson)
+	}
 	let cfg = OAuthConfig{
 		issuer: issuer
 		authorizationEndpoint: issuer + "/authorize"

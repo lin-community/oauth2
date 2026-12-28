@@ -84,7 +84,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["client-1"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let singleTok = OAuthTestEdToken(t, seed1, singleClaims, "ed-1")
 	let singleOpts = OidcVerifyOptions{
 		issuer: "https://issuer.example"
@@ -102,7 +105,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["client-1", "api-2"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let multiNoAzpTok = OAuthTestEdToken(t, seed1, multiNoAzpClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(multiNoAzpTok, jwks, opts, 1950000000) {
 		t.Fail("multi-audience ID token without azp must be rejected")
@@ -118,7 +124,13 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["client-1"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz").WithStr("azp", "other-client")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	).WithStr(
+		"azp",
+		"other-client",
+	)
 	let singleBadAzpTok = OAuthTestEdToken(t, seed1, singleBadAzpClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(singleBadAzpTok, jwks, singleOpts, 1950000000) {
 		t.Fail("single-audience azp mismatch must be rejected")
@@ -131,7 +143,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["client-1"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let wrongIssTok = OAuthTestEdToken(t, seed1, wrongIssClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(wrongIssTok, jwks, singleOpts, 1950000000) {
 		t.Fail("issuer mismatch must be rejected")
@@ -142,7 +157,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["other-client"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let wrongAudTok = OAuthTestEdToken(t, seed1, wrongAudClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(wrongAudTok, jwks, singleOpts, 1950000000) {
 		t.Fail("audience mismatch must be rejected")
@@ -170,7 +188,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		exp: 2000000000
 		nbf: 1900000100
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let nbfFutureTok = OAuthTestEdToken(t, seed1, nbfFutureClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(nbfFutureTok, jwks, singleOpts, 1900000000) {
 		t.Fail("future nbf must be rejected")
@@ -181,7 +202,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		sub: "user-1"
 		aud: ["client-1"]
 		exp: 2000000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let missingIatTok = OAuthTestEdToken(t, seed1, missingIatClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(missingIatTok, jwks, singleOpts, 1950000000) {
 		t.Fail("ID token missing iat must be rejected")
@@ -191,7 +215,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		sub: "user-1"
 		aud: ["client-1"]
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let missingExpTok = OAuthTestEdToken(t, seed1, missingExpClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(missingExpTok, jwks, singleOpts, 1950000000) {
 		t.Fail("ID token missing exp must be rejected")
@@ -201,7 +228,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["client-1"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-xyz")
+	}.WithStr(
+		"nonce",
+		"nonce-xyz",
+	)
 	let missingSubTok = OAuthTestEdToken(t, seed1, missingSubClaims, "ed-1")
 	if let .Ok(_) = VerifyOidcIdToken(missingSubTok, jwks, singleOpts, 1950000000) {
 		t.Fail("ID token missing sub must be rejected")
@@ -216,8 +246,8 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 	if let .Ok(_) = VerifyOidcIdToken(unknownKidTok, jwks, opts, 1950000000) {
 		t.Fail("unknown kid must be rejected")
 	}
-	let noneHeader = jwt.Base64UrlEncode("{\"alg\":\"none\",\"typ\":\"JWT\"}")
-	let payload = jwt.Base64UrlEncode("{\"iss\":\"https://issuer.example\",\"sub\":\"u\",\"aud\":\"client-1\",\"exp\":2000000000,\"iat\":1900000000}")
+	let noneHeader = jwt.Base64UrlEncode(#"{"alg":"none","typ":"JWT"}"#)
+	let payload = jwt.Base64UrlEncode(#"{"iss":"https://issuer.example","sub":"u","aud":"client-1","exp":2000000000,"iat":1900000000}"#)
 	let noneTok = "${noneHeader}.${payload}."
 	if let .Ok(_) = VerifyOidcIdToken(noneTok, jwks, opts, 1950000000) {
 		t.Fail("alg none must be rejected")
@@ -235,7 +265,10 @@ fun TestOidcIdTokenClaimsAndAdversarial(t: ^testing.Test) {
 		aud: ["client-1"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("nonce", "nonce-rsa-1")
+	}.WithStr(
+		"nonce",
+		"nonce-rsa-1",
+	)
 	let confusionTok = jwt.SignWithHeader(jwt.Header.WithKid(.HS256, "rsa-1"), confusionClaims, rsaN)
 	let confusionOpts = rsaOpts.WithAllowedAlgs([.HS256, .RS256])
 	if let .Ok(_) = VerifyOidcIdToken(confusionTok, jwks, confusionOpts, 1950000000) {

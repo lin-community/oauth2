@@ -94,7 +94,7 @@ def OAuthClient {
 
 	fun PostForm(self, urlStr: String, form: String) -> tls.HttpsResponse ! OAuthError {
 		try ValidateHttpsUrl(urlStr, self.cfg.allowInsecureLoopback, "token endpoint")
-		var headers: Map[String, String] = [:]
+		let headers: Map[String, String] = [:]
 		headers.Set("Content-Type", "application/x-www-form-urlencoded")
 		headers.Set("Accept", "application/json")
 		let body = jwt.StringToBytes(form)
@@ -118,7 +118,7 @@ def OAuthClient {
 
 	fun GetJson(self, urlStr: String, fieldName: String) -> tls.HttpsResponse ! OAuthError {
 		try ValidateHttpsUrl(urlStr, self.cfg.allowInsecureLoopback, fieldName)
-		var headers: Map[String, String] = [:]
+		let headers: Map[String, String] = [:]
 		headers.Set("Accept", "application/json")
 		var tc = self.tlsConfig
 		if tc.alpnProtocols.Len() == 0 {
@@ -131,7 +131,10 @@ def OAuthClient {
 			.Err(e) => return .Err(MapTransportError(e))
 		}
 		if resp.statusCode >= 300 && resp.statusCode < 400 {
-			return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect is forbidden for ${fieldName} (HTTP ${resp.statusCode})"))
+			return .Err(OAuthError.New(
+				.SecurityViolation,
+				"oauth2: redirect is forbidden for ${fieldName} (HTTP ${resp.statusCode})",
+			))
 		}
 		if resp.body.Len() > self.limits.maxResponseBytes {
 			return .Err(OAuthError.New(.LimitExceeded, "oauth2: ${fieldName} response exceeds maxResponseBytes"))
@@ -140,9 +143,25 @@ def OAuthClient {
 	}
 
 	/// Exchanges an authorization code + PKCE verifier at the token endpoint.
-	pub fun ExchangeCode(self, code: String, codeVerifier: String, redirectUri: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
-		let effectiveRedirect = if redirectUri.Len() > 0 { redirectUri } else { self.cfg.redirectUri }
-		let form = try BuildAuthorizationCodeTokenForm(self.cfg.clientId, self.cfg.clientSecret, code, effectiveRedirect, codeVerifier)
+	pub fun ExchangeCode(
+		self,
+		code: String,
+		codeVerifier: String,
+		redirectUri: String,
+		nowUnixSec: I64,
+	) -> TokenSet ! OAuthError {
+		let effectiveRedirect = if redirectUri.Len() > 0 {
+			redirectUri
+		} else {
+			self.cfg.redirectUri
+		}
+		let form = try BuildAuthorizationCodeTokenForm(
+			self.cfg.clientId,
+			self.cfg.clientSecret,
+			code,
+			effectiveRedirect,
+			codeVerifier,
+		)
 		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
 		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
 	}
@@ -190,7 +209,11 @@ def OAuthClient {
 
 	/// Fetches and parses a JWKS document from `jwksUri` (or `cfg.jwksUri` when empty).
 	pub fun FetchJwks(self, jwksUri: String) -> jwt.JwkSet ! OAuthError {
-		let uri = if jwksUri.Len() > 0 { jwksUri } else { self.cfg.jwksUri }
+		let uri = if jwksUri.Len() > 0 {
+			jwksUri
+		} else {
+			self.cfg.jwksUri
+		}
 		if uri.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: jwks_uri must not be empty"))
 		}
@@ -220,7 +243,12 @@ def OAuthClient {
 	}
 
 	/// Fetches JWKS (or discovery then JWKS when `jwksUri` is empty) and verifies `idToken`.
-	pub fun VerifyIdTokenAuto(self, idToken: String, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> OidcClaims ! OAuthError {
+	pub fun VerifyIdTokenAuto(
+		self,
+		idToken: String,
+		oidcOpts: OidcVerifyOptions,
+		nowUnixSec: I64,
+	) -> OidcClaims ! OAuthError {
 		var jwksUri = self.cfg.jwksUri
 		if jwksUri.Len() == 0 {
 			let disc = try self.FetchDiscovery()
@@ -231,7 +259,13 @@ def OAuthClient {
 	}
 
 	/// Verifies `idToken` using `cache` (refreshing JWKS via `cfg.jwksUri` on rotation).
-	pub fun VerifyIdTokenWithCache(self, idToken: String, cache: JwksCache, oidcOpts: OidcVerifyOptions, nowUnixSec: I64) -> OidcClaims ! OAuthError {
+	pub fun VerifyIdTokenWithCache(
+		self,
+		idToken: String,
+		cache: JwksCache,
+		oidcOpts: OidcVerifyOptions,
+		nowUnixSec: I64,
+	) -> OidcClaims ! OAuthError {
 		let client = self
 		let uri = self.cfg.jwksUri
 		let fetcher = () => { client.FetchJwks(uri) }

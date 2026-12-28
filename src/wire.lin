@@ -18,16 +18,24 @@ fun HasControlOrNul(s: String) -> Bool {
 	var i: I64 = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		if b < 0x20 as U8 || b == 0x7F as U8 { return true }
+		if b < 0x20 as U8 || b == 0x7F as U8 {
+			return true
+		}
 		i += 1
 	}
 	false
 }
 
 fun IsLoopbackHost(host: String) -> Bool {
-	if host == "localhost" { return true }
-	if host == "127.0.0.1" { return true }
-	if host == "::1" { return true }
+	if host == "localhost" {
+		return true
+	}
+	if host == "127.0.0.1" {
+		return true
+	}
+	if host == "::1" {
+		return true
+	}
 	false
 }
 
@@ -53,7 +61,9 @@ pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName:
 	if parsed.fragment.Len() > 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not contain a fragment"))
 	}
-	if parsed.scheme == "https" { return .Ok(.()) }
+	if parsed.scheme == "https" {
+		return .Ok(.())
+	}
 	if parsed.scheme == "http" && allowInsecureLoopback && IsLoopbackHost(parsed.host) {
 		return .Ok(.())
 	}
@@ -113,14 +123,30 @@ fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
 }
 
 fun IsReservedAuthParam(key: String) -> Bool {
-	if key == "response_type" { return true }
-	if key == "client_id" { return true }
-	if key == "redirect_uri" { return true }
-	if key == "scope" { return true }
-	if key == "state" { return true }
-	if key == "nonce" { return true }
-	if key == "code_challenge" { return true }
-	if key == "code_challenge_method" { return true }
+	if key == "response_type" {
+		return true
+	}
+	if key == "client_id" {
+		return true
+	}
+	if key == "redirect_uri" {
+		return true
+	}
+	if key == "scope" {
+		return true
+	}
+	if key == "state" {
+		return true
+	}
+	if key == "nonce" {
+		return true
+	}
+	if key == "code_challenge" {
+		return true
+	}
+	if key == "code_challenge_method" {
+		return true
+	}
 	false
 }
 
@@ -130,7 +156,13 @@ fun IsReservedAuthParam(key: String) -> Bool {
 ///   `http://localhost` is permitted only when `cfg.allowInsecureLoopback` is true.
 /// - Always emits `code_challenge_method=S256`; caller-supplied `plain` or any
 ///   reserved parameter override in `extraParams` is rejected with `SecurityViolation`.
-pub fun BuildAuthorizationUrl(cfg: OAuthConfig, state: String, nonce: String, pkceChallenge: String, extraParams: Map[String, String]) -> String ! OAuthError {
+pub fun BuildAuthorizationUrl(
+	cfg: OAuthConfig,
+	state: String,
+	nonce: String,
+	pkceChallenge: String,
+	extraParams: Map[String, String],
+) -> String ! OAuthError {
 	try ValidateAuthUrlConfig(cfg)
 	if state.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state must not be empty"))
@@ -249,31 +281,51 @@ pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
 }
 
 /// Builds the token request form for an authorization-code + PKCE exchange.
-pub fun BuildAuthorizationCodeTokenForm(clientId: String, clientSecret: String, code: String, redirectUri: String, codeVerifier: String) -> String ! OAuthError {
-	let req = TokenRequest.New(TOKEN_GRANT_AUTH_CODE).WithClient(clientId, clientSecret).WithAuthorizationCode(code, redirectUri, codeVerifier)
+pub fun BuildAuthorizationCodeTokenForm(
+	clientId: String,
+	clientSecret: String,
+	code: String,
+	redirectUri: String,
+	codeVerifier: String,
+) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_AUTH_CODE)
+		.WithClient(clientId, clientSecret)
+		.WithAuthorizationCode(code, redirectUri, codeVerifier)
 	BuildTokenRequestForm(req)
 }
 
 /// Builds the token request form for the client-credentials grant.
 pub fun BuildClientCredentialsForm(clientId: String, clientSecret: String, scope: String) -> String ! OAuthError {
-	let req = TokenRequest.New(TOKEN_GRANT_CLIENT_CREDENTIALS).WithClient(clientId, clientSecret).WithScope(scope)
+	let req = TokenRequest.New(TOKEN_GRANT_CLIENT_CREDENTIALS)
+		.WithClient(clientId, clientSecret)
+		.WithScope(scope)
 	BuildTokenRequestForm(req)
 }
 
 /// Builds the token request form for the refresh-token grant.
-pub fun BuildRefreshTokenForm(clientId: String, clientSecret: String, refreshToken: String, scope: String) -> String ! OAuthError {
-	let req = TokenRequest.New(TOKEN_GRANT_REFRESH_TOKEN).WithClient(clientId, clientSecret).WithRefreshToken(refreshToken).WithScope(scope)
+pub fun BuildRefreshTokenForm(
+	clientId: String,
+	clientSecret: String,
+	refreshToken: String,
+	scope: String,
+) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_REFRESH_TOKEN)
+		.WithClient(clientId, clientSecret)
+		.WithRefreshToken(refreshToken)
+		.WithScope(scope)
 	BuildTokenRequestForm(req)
 }
 
 /// Builds the token request form for the RFC 8628 device-code grant.
 pub fun BuildDeviceCodeForm(clientId: String, clientSecret: String, deviceCode: String) -> String ! OAuthError {
-	let req = TokenRequest.New(TOKEN_GRANT_DEVICE_CODE).WithClient(clientId, clientSecret).WithDeviceCode(deviceCode)
+	let req = TokenRequest.New(TOKEN_GRANT_DEVICE_CODE)
+		.WithClient(clientId, clientSecret)
+		.WithDeviceCode(deviceCode)
 	BuildTokenRequestForm(req)
 }
 
-fun ParseJsonObjectStrict(body: String, kind: OAuthErrorKind, what: String) -> Map[String, json.JsonValue] ! OAuthError {
-	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
+fun ParseJsonObjectStrict(body: String, kind: OAuthErrorKind, what: String) -> Map[String, json.Value] ! OAuthError {
+	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
 	let root = match json.ParseWith(body, opts) {
 		.Ok(v) => v
 		.Err(e) => return .Err(OAuthError.New(kind, "oauth2: invalid ${what} JSON: " + e.ToString()))
@@ -284,7 +336,12 @@ fun ParseJsonObjectStrict(body: String, kind: OAuthErrorKind, what: String) -> M
 	}
 }
 
-fun RequireJsonString(entries: Map[String, json.JsonValue], key: String, kind: OAuthErrorKind, what: String) -> String ! OAuthError {
+fun RequireJsonString(
+	entries: Map[String, json.Value],
+	key: String,
+	kind: OAuthErrorKind,
+	what: String,
+) -> String ! OAuthError {
 	match entries.Get(key) {
 		.None => .Err(OAuthError.New(kind, "oauth2: ${what} missing '${key}'"))
 		.Some(v) => match v {
@@ -294,7 +351,12 @@ fun RequireJsonString(entries: Map[String, json.JsonValue], key: String, kind: O
 	}
 }
 
-fun OptionalJsonString(entries: Map[String, json.JsonValue], key: String, kind: OAuthErrorKind, what: String) -> String ! OAuthError {
+fun OptionalJsonString(
+	entries: Map[String, json.Value],
+	key: String,
+	kind: OAuthErrorKind,
+	what: String,
+) -> String ! OAuthError {
 	match entries.Get(key) {
 		.None => .Ok("")
 		.Some(v) => match v {
@@ -320,7 +382,7 @@ pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenS
 		var code = ""
 		var desc = ""
 		// Best-effort parse to extract RFC 6749 error fields.
-		let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
+		let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
 		match json.ParseWith(body, opts) {
 			.Ok(v) => match v {
 				.Obj(m) => {
@@ -345,8 +407,16 @@ pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenS
 			}
 			.Err(_) => {}
 		}
-		let base = if code.Len() > 0 { "oauth2: token endpoint error '${code}' (HTTP ${status})" } else { "oauth2: token endpoint returned HTTP ${status}" }
-		let message = if desc.Len() > 0 { base + ": " + desc } else { base }
+		let base = if code.Len() > 0 {
+			"oauth2: token endpoint error '${code}' (HTTP ${status})"
+		} else {
+			"oauth2: token endpoint returned HTTP ${status}"
+		}
+		let message = if desc.Len() > 0 {
+			base + ": " + desc
+		} else {
+			base
+		}
 		return .Err(OAuthError.TokenEndpoint(message, code, status))
 	}
 
@@ -396,12 +466,17 @@ pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenS
 	})
 }
 
-fun OptionalStringArray(entries: Map[String, json.JsonValue], key: String, kind: OAuthErrorKind, what: String) -> List[String] ! OAuthError {
+fun OptionalStringArray(
+	entries: Map[String, json.Value],
+	key: String,
+	kind: OAuthErrorKind,
+	what: String,
+) -> List[String] ! OAuthError {
 	match entries.Get(key) {
 		.None => .Ok([])
 		.Some(v) => match v {
 			.Arr(items) => {
-				var out: List[String] = []
+				let out: List[String] = []
 				for item in items {
 					match item {
 						.Str(s) => out.Push(s)
