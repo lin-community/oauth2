@@ -42,12 +42,12 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "tls"
 git = "https://github.com/lin-community/tls.git"
-requested = "version:>=0.3.6"
-rev = "b68aadee0623f952e798248445e3d286effe41b2"
+requested = "version:>=0.5.0"
+rev = "c0a974dad215aa685d5df1d3dcb84e4dc759ffcc"
 pkg = "lin-community/tls"
-version = "0.3.6"
+version = "0.5.0"
 registry = "https://linlang-dev.github.io/packages"
-deps = ["crypto", "pqc"]
+deps = ["pqc"]
 
 [[package]]
 name = "url"

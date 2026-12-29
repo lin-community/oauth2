@@ -237,8 +237,50 @@ def JwksCacheOptions {
 	}
 }
 
+@When(BuildTarget.HAS_THREADS)
+struct JwksLock {
+	sem: Channel[Bool]
+}
+
+@When(BuildTarget.HAS_THREADS)
+fun NewJwksLock() -> JwksLock {
+	let sem = Channel[Bool].New(1)
+	_ = sem.TrySend(true)
+	JwksLock{ sem: sem }
+}
+
+@When(BuildTarget.HAS_THREADS)
+fun AcquireJwksLock(lock: JwksLock) {
+	_ = <-lock.sem
+}
+
+@When(BuildTarget.HAS_THREADS)
+fun ReleaseJwksLock(lock: JwksLock) {
+	_ = lock.sem.TrySend(true)
+}
+
+@When(!BuildTarget.HAS_THREADS)
+struct JwksLock {
+	dummy: Bool
+}
+
+@When(!BuildTarget.HAS_THREADS)
+fun NewJwksLock() -> JwksLock {
+	JwksLock{ dummy: false }
+}
+
+@When(!BuildTarget.HAS_THREADS)
+fun AcquireJwksLock(lock: JwksLock) {
+	_ = lock.dummy
+}
+
+@When(!BuildTarget.HAS_THREADS)
+fun ReleaseJwksLock(lock: JwksLock) {
+	_ = lock.dummy
+}
+
 struct JwksCacheState {
-	lock: Channel[Bool]
+	lock: JwksLock
 	jwks: jwt.JwkSet
 	fetchedAtUnixSec: I64
 	lastRefreshAttemptUnixSec: I64
@@ -246,7 +288,8 @@ struct JwksCacheState {
 	opts: JwksCacheOptions
 }
 
-/// Concurrency-safe JWKS cache protected by a `Channel[Bool]` semaphore.
+/// Concurrency-safe JWKS cache protected by a `Channel[Bool]` semaphore on threaded targets
+/// (and a zero-cost lock on single-threaded targets such as `wasm32-wasi`).
 ///
 /// - Refreshes when the cached set is older than `ttlSec` or when an unknown `kid`
 ///   is requested.
@@ -268,11 +311,9 @@ fun NormalizeJwksCacheOptions(opts: JwksCacheOptions) -> JwksCacheOptions {
 }
 
 fun NewJwksCacheState(initial: jwt.JwkSet, opts: JwksCacheOptions, fetchedAtUnixSec: I64) -> ^JwksCacheState {
-	let sem = Channel[Bool].New(1)
-	_ = sem.TrySend(true)
 	let normalized = NormalizeJwksCacheOptions(opts)
 	box JwksCacheState{
-		lock: sem
+		lock: NewJwksLock()
 		jwks: initial
 		fetchedAtUnixSec: fetchedAtUnixSec
 		lastRefreshAttemptUnixSec: -1
@@ -282,13 +323,11 @@ fun NewJwksCacheState(initial: jwt.JwkSet, opts: JwksCacheOptions, fetchedAtUnix
 }
 
 fun LockJwksCache(state: ^JwksCacheState) {
-	let sem = (*state).lock
-	_ = <-sem
+	AcquireJwksLock((*state).lock)
 }
 
 fun UnlockJwksCache(state: ^JwksCacheState) {
-	let sem = (*state).lock
-	_ = sem.TrySend(true)
+	ReleaseJwksLock((*state).lock)
 }
 
 def JwksCache {

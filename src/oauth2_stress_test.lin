@@ -134,6 +134,8 @@ fun TestStressJwksCacheConcurrentLookupAndRotation(t: ^testing.Test) {
 
 	let workers = 8
 	let perWorker = 200
+	let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	let rfcChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 	let tasks: List[Task[I64]] = []
 	var w: I64 = 0
 	for w < workers {
@@ -142,6 +144,8 @@ fun TestStressJwksCacheConcurrentLookupAndRotation(t: ^testing.Test) {
 		let t2 = tok2
 		let f = fetcher
 		let o = optsNoNonce
+		let v = rfcVerifier
+		let ch = rfcChallenge
 		tasks.Push(spawn {
 			var failures: I64 = 0
 			var i: I64 = 0
@@ -150,6 +154,21 @@ fun TestStressJwksCacheConcurrentLookupAndRotation(t: ^testing.Test) {
 				match VerifyOidcIdTokenWithCache(tok, c, o, 1950000000, f) {
 					.Ok(_) => {}
 					.Err(_) => {
+						failures += 1
+					}
+				}
+				if i % 20 == 0 {
+					if let .Err(_) = VerifyPkceS256(v, ch, "S256") {
+						failures += 1
+					}
+					if let .Err(_) = VerifyCallbackState("state-concurrent-check", "state-concurrent-check") {
+						failures += 1
+					}
+					if let .Err(_) = VerifyRedirectUriExact("https://app.example/cb", "https://app.example/cb", false) {
+						failures += 1
+					}
+					if !HasScope("openid profile read:admin", "read:admin") ||
+							HasScope("openid profile read:admin", "read") {
 						failures += 1
 					}
 				}

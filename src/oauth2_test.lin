@@ -791,3 +791,410 @@ fun TestJwksCacheRefreshCooldownAndTtl(t: ^testing.Test) {
 	}
 	t.Equal(cacheTtl.RefreshCount(), 1)
 }
+
+@Test
+fun TestPkceBoundsDowngradeAndConstantTimeVerify(t: ^testing.Test) {
+	// Official RFC 7636 Appendix B golden vector.
+	let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	let rfcChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	match ComputePkceS256Challenge(rfcVerifier) {
+		.Ok(ch) => t.Equal(ch, rfcChallenge)
+		.Err(e) => t.Fail("ComputePkceS256Challenge failed: " + e.ToString())
+	}
+	match VerifyPkceS256(rfcVerifier, rfcChallenge, "S256") {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("VerifyPkceS256 golden vector failed: " + e.ToString())
+	}
+
+	// Length bounds: 42 (reject), 43 (accept), 128 (accept), 129 (reject).
+	let v42 = "abcdefghijklmnopqrstuvwxyz0123456789-._~AB"
+	let v43 = "abcdefghijklmnopqrstuvwxyz0123456789-._~ABC"
+	let v128 = v43 + v43 + "abcdefghijklmnopqrstuvwxyz0123456789-._~AB"
+	let v129 = v128 + "Z"
+	t.Equal(v42.Len(), 42)
+	t.Equal(v43.Len(), 43)
+	t.Equal(v128.Len(), 128)
+	t.Equal(v129.Len(), 129)
+	t.Assert(!IsValidPkceVerifier(v42), "42-char verifier must be rejected")
+	t.Assert(IsValidPkceVerifier(v43), "43-char verifier with all unreserved chars must be accepted")
+	t.Assert(IsValidPkceVerifier(v128), "128-char verifier must be accepted")
+	t.Assert(!IsValidPkceVerifier(v129), "129-char verifier must be rejected")
+
+	// 128-char verifier round-trip with VerifyPkceS256.
+	let ch128 = match ComputePkceS256Challenge(v128) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match VerifyPkceS256(v128, ch128, "S256") {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("128-char PKCE S256 verify failed: " + e.ToString())
+	}
+
+	// Invalid characters in verifier: +, /, =, space, CRLF, NUL, !, @.
+	let badVerifiers: List[String] = [
+		"",
+		v42,
+		v129,
+		"dBjftJeZ4CVP+mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+		"dBjftJeZ4CVP/mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+		"dBjftJeZ4CVP=mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+		"dBjftJeZ4CVP!mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+		"dBjftJeZ4CVP@mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+		"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOE\r\nk",
+		"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOE\0Xk",
+	]
+	for bv in badVerifiers {
+		t.Assert(!IsValidPkceVerifier(bv), "invalid verifier must be rejected")
+		match VerifyPkceS256(bv, rfcChallenge, "S256") {
+			.Ok(_) => t.Fail("VerifyPkceS256 must reject invalid verifier")
+			.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+		}
+	}
+
+	// PKCE downgrade rejection: plain, empty, lowercase s256, unknown method.
+	let badMethods: List[String] = ["plain", "", "s256", "S512", "none"]
+	for m in badMethods {
+		match VerifyPkceS256(rfcVerifier, rfcChallenge, m) {
+			.Ok(_) => t.Fail("VerifyPkceS256 must reject method '" + m + "'")
+			.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+		}
+	}
+	// Even if challenge == verifier (plain downgrade attempt), method="plain" and method="S256" must reject.
+	match VerifyPkceS256(rfcVerifier, rfcVerifier, "plain") {
+		.Ok(_) => t.Fail("plain downgrade must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+	match VerifyPkceS256(rfcVerifier, rfcVerifier, "S256") {
+		.Ok(_) => t.Fail("verifier-as-challenge must fail S256 check")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+	// Empty / mismatched / 1-char-tampered challenge rejected.
+	match VerifyPkceS256(rfcVerifier, "", "S256") {
+		.Ok(_) => t.Fail("empty challenge must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+	match VerifyPkceS256(rfcVerifier, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cN", "S256") {
+		.Ok(_) => t.Fail("1-char tampered challenge must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+
+	// State/nonce CRLF & NUL rejection.
+	match VerifyCallbackState("valid-state", "valid-state\r\n") {
+		.Ok(_) => t.Fail("CRLF state must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.InvalidState)
+	}
+	match VerifyCallbackState("valid-state", "valid-state\0") {
+		.Ok(_) => t.Fail("NUL state must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.InvalidState)
+	}
+	match VerifyNonce("valid-nonce", "valid-nonce\n") {
+		.Ok(_) => t.Fail("LF nonce must be rejected")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.InvalidToken)
+	}
+}
+
+@Test
+fun TestRedirectUriOpenRedirectGuards(t: ^testing.Test) {
+	let reg = "https://app.example/callback"
+	// Exact match passes.
+	match VerifyRedirectUriExact(reg, reg, false) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact redirect_uri must match: " + e.ToString())
+	}
+	// Exact match with query passes when identical.
+	let regQ = "https://app.example/callback?tenant=acme"
+	match VerifyRedirectUriExact(regQ, regQ, false) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact redirect_uri with query must match: " + e.ToString())
+	}
+	// Opt-in loopback passes only when allowInsecureLoopback=true.
+	let loopUri = "http://127.0.0.1:8080/cb"
+	match VerifyRedirectUriExact(loopUri, loopUri, false) {
+		.Ok(_) => t.Fail("http loopback must fail when allowInsecureLoopback=false")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+	match VerifyRedirectUriExact(loopUri, loopUri, true) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("opt-in http loopback exact match must pass: " + e.ToString())
+	}
+
+	// Open-redirect attack vectors against registered `https://app.example/callback`:
+	let attacks: List[String] = [
+		"http://app.example/callback",
+		"https://app.example.evil.com/callback",
+		"https://evil-app.example/callback",
+		"https://app.example:443/callback",
+		"https://app.example:8443/callback",
+		"https://app.example/callback/",
+		"https://app.example/callback/extra",
+		"https://app.example/callback?evil=1",
+		"https://app.example/callback#frag",
+		"https://app.example/callback#",
+		"https://user:pass@app.example/callback",
+		"https://app.example@evil.com/callback",
+		"https://app.example/callback/../admin",
+		"https://app.example/callback/%2e%2e/admin",
+		"https://app.example/callback/%2E%2E/admin",
+		"https://app.example/./callback",
+		"https://evil.com\\@app.example/callback",
+		"https://app.example/callback\r\nLocation: https://evil.com",
+		"https://app.example/callback\0",
+	]
+	// scheme downgrade
+	// subdomain/host confusion
+	// host mismatch
+	// explicit default port mismatch
+	// port mismatch
+	// trailing slash mismatch
+	// subpath mismatch
+	// extra query
+	// fragment forbidden (RFC 6749 §3.1.2)
+	// bare empty fragment forbidden
+	// userinfo forbidden
+	// userinfo open redirect
+	// dot-dot path traversal
+	// encoded dot-dot traversal
+	// uppercase encoded traversal
+	// single-dot traversal
+	// backslash authority confusion
+	// CRLF header injection
+	// NUL byte injection
+	for bad in attacks {
+		match VerifyRedirectUriExact(reg, bad, false) {
+			.Ok(_) => t.Fail("open-redirect URI must be rejected: " + bad)
+			.Err(_) => {}
+		}
+	}
+	// Fragment, traversal, and backslash are also rejected standalone by ValidateRedirectUri & BuildAuthorizationUrl.
+	let badStandalone: List[String] = [
+		"https://app.example/callback#",
+		"https://app.example/callback#access_token=1",
+		"https://app.example/callback/../other",
+		"https://app.example/callback/%2e%2e/other",
+		"https://evil.com\\@app.example/cb",
+	]
+	let pkce = OAuthTestPkce()
+	for bad in badStandalone {
+		match ValidateRedirectUri(bad, false) {
+			.Ok(_) => t.Fail("ValidateRedirectUri must reject: " + bad)
+			.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+		}
+		let cfgBad = OAuthConfig{
+			authorizationEndpoint: "https://issuer.example/authorize"
+			tokenEndpoint: "https://issuer.example/token"
+			clientId: "client-1"
+			redirectUri: bad
+		}
+		if let .Ok(_) = BuildAuthorizationUrl(cfgBad, "state-1", "", pkce.challenge, [:]) {
+			t.Fail("BuildAuthorizationUrl must reject unsafe redirectUri: " + bad)
+		}
+	}
+}
+
+@Test
+fun TestTokenExpiryScopeValidationHeaderInjectionAndZeroize(t: ^testing.Test) {
+	// 1. Token expiry boundaries including expires_in == 0, skew, and overflow clamp.
+	let ts0 = match ParseTokenResponse(200, #"{"access_token":"tok0","token_type":"Bearer","expires_in":0}"#, 1000) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("expires_in=0 should parse cleanly: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(ts0.expiresAtUnixSec, 1000)
+	t.Assert(ts0.IsExpiredAt(1000), "expires_in=0 must be expired at issuedAt (now == expires_at)")
+	t.Assert(!ts0.IsExpiredAt(999), "before expires_at must not be expired")
+
+	let ts3600 = match ParseTokenResponse(
+		200,
+		#"{"access_token":"tok1","token_type":"Bearer","expires_in":3600,"scope":"openid profile read:admin"}"#,
+		1000,
+	) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(ts3600.expiresAtUnixSec, 4600)
+	t.Assert(!ts3600.IsExpiredAt(4599), "1s before expiry must be valid")
+	t.Assert(ts3600.IsExpiredAt(4600), "now == expires_at must be expired")
+	t.Assert(ts3600.IsExpiredAt(4601), "after expires_at must be expired")
+	t.Assert(!ts3600.IsExpiredAtWithSkew(4539, 60), "before expires_at - skew must be valid")
+	t.Assert(ts3600.IsExpiredAtWithSkew(4540, 60), "at expires_at - skew must be expired")
+	t.Assert(!ts3600.IsExpiredAtWithSkew(4599, -10), "negative skew clamps to 0")
+	t.Assert(ts3600.IsExpiredAtWithSkew(4600, -10), "negative skew clamps to 0 at boundary")
+
+	// Huge expires_in overflow clamps to I64_MAX_VAL rather than wrapping to 0 ("never expires").
+	let tsMax = match ParseTokenResponse(200, #"{"access_token":"tokM","token_type":"Bearer","expires_in":9223372036854775800}"#, 1000) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(tsMax.expiresAtUnixSec, 9223372036854775807)
+
+	// 2. Scope validation: exact space-delimited token matching, anti-substring spoofing, invalid chars.
+	t.Assert(ts3600.HasScope("openid"), "exact scope openid must match")
+	t.Assert(ts3600.HasScope("profile"), "exact scope profile must match")
+	t.Assert(ts3600.HasScope("read:admin"), "exact scope read:admin must match")
+	t.Assert(!ts3600.HasScope("read"), "substring 'read' must NOT spoof 'read:admin'")
+	t.Assert(!ts3600.HasScope("admin"), "substring 'admin' must NOT spoof 'read:admin'")
+	t.Assert(!ts3600.HasScope("open"), "prefix 'open' must NOT spoof 'openid'")
+	t.Assert(!ts3600.HasScope("openid profile"), "space-containing requiredScope must be rejected")
+	t.Assert(!ts3600.HasScope(""), "empty requiredScope must be rejected")
+	t.Assert(ts3600.HasAllScopes(["openid", "read:admin"]), "HasAllScopes exact subset must pass")
+	t.Assert(!ts3600.HasAllScopes(["openid", "read"]), "HasAllScopes must reject spoofed substring")
+
+	// Malformed granted scopes fail closed.
+	let badScopes: List[String] = [
+		" openid", "openid ", "openid  profile", "openid\tprofile", "openid\r\nprofile",
+		"openid\0profile", "bad\"quote", "bad\\slash",
+	]
+	for bs in badScopes {
+		t.Assert(!HasScope(bs, "openid"), "malformed scope string must fail closed: " + bs)
+		if let .Ok(_) = ParseScopes(bs) {
+			t.Fail("ParseScopes must reject malformed scope: " + bs)
+		}
+	}
+
+	// 3. Header injection & URL-encoding guards across headers, token responses, auth URLs, and forms.
+	match ts3600.AuthorizationHeader() {
+		.Ok(h) => t.Equal(h, "Bearer tok1")
+		.Err(e) => t.Fail("valid AuthorizationHeader failed: " + e.ToString())
+	}
+	let badTokens: List[String] = [
+		"tok\r\nX-Evil: 1", "tok\nX-Evil: 1", "tok\rX-Evil: 1", "tok\0null", "tok with space",
+		"tok\ttab",
+	]
+	for bt in badTokens {
+		let badTs = TokenSet{ accessToken: bt; tokenType: "Bearer" }
+		match badTs.AuthorizationHeader() {
+			.Ok(_) => t.Fail("AuthorizationHeader must reject unsafe token")
+			.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+		}
+	}
+	// Token response JSON with CRLF / NUL / space in access_token or token_type rejected.
+	let badRespJson: List[String] = [
+		#"{"access_token":"tok\r\nEvil: 1","token_type":"Bearer"}"#,
+		#"{"access_token":"tok\u0000null","token_type":"Bearer"}"#,
+		#"{"access_token":"tok space","token_type":"Bearer"}"#,
+		#"{"access_token":"tok","token_type":"Bearer\r\nEvil: 1"}"#,
+		#"{"access_token":"tok","token_type":"Bearer","refresh_token":"ref\r\nEvil: 1"}"#,
+		#"{"access_token":"tok","token_type":"Bearer","scope":"openid\r\nEvil: 1"}"#,
+		#"{"access_token":"tok","token_type":"Bearer","id_token":"id\u0000tok"}"#,
+	]
+	for br in badRespJson {
+		match ParseTokenResponse(200, br, 1000) {
+			.Ok(_) => t.Fail("ParseTokenResponse must reject header/control injection: " + br)
+			.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+		}
+	}
+
+	// BuildBasicAuthHeader: RFC 6749 §2.3.1 URL-encoding + Base64 + CRLF/NUL guard.
+	match BuildBasicAuthHeader("my&id=1", "sec+ret/2") {
+		.Ok(hdr) => {
+			t.Assert(hdr.StartsWith("Basic "), "Basic auth header must start with 'Basic '")
+			let decoded = match encoding.Base64Decode(hdr.Slice(6, hdr.Len())) {
+				.Ok(b) => String.FromBytes(b.AsSlice())
+				.Err(e) => {
+					t.Fail(e.ToString())
+					""
+				}
+			}
+			t.Equal(decoded, "my%26id%3D1:sec%2Bret%2F2")
+		}
+		.Err(e) => t.Fail("BuildBasicAuthHeader failed: " + e.ToString())
+	}
+	match BuildBasicAuthHeader("bad\r\nid", "secret") {
+		.Ok(_) => t.Fail("BuildBasicAuthHeader must reject CRLF in clientId")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+	match BuildBasicAuthHeader("id", "bad\0secret") {
+		.Ok(_) => t.Fail("BuildBasicAuthHeader must reject NUL in clientSecret")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.SecurityViolation)
+	}
+
+	// BuildAuthorizationUrl rejects CRLF/NUL in clientId, state, nonce, scopes, extraParams; properly percent-encodes special chars.
+	let pkce = OAuthTestPkce()
+	let crlfClientCfg = OAuthConfig{
+		authorizationEndpoint: "https://issuer.example/authorize"
+		tokenEndpoint: "https://issuer.example/token"
+		clientId: "cid\r\nEvil: 1"
+		redirectUri: "https://app.example/callback"
+	}
+	if let .Ok(_) = BuildAuthorizationUrl(crlfClientCfg, "state-1", "", pkce.challenge, [:]) {
+		t.Fail("BuildAuthorizationUrl must reject CRLF in clientId")
+	}
+	let encCfg = OAuthConfig{
+		authorizationEndpoint: "https://issuer.example/authorize"
+		tokenEndpoint: "https://issuer.example/token"
+		clientId: "id&evil=1+2"
+		redirectUri: "https://app.example/cb?a=1&b=2"
+		scopes: ["openid", "read:user"]
+	}
+	let encUrl = match BuildAuthorizationUrl(encCfg, "st&ate=1", "no%20nce", pkce.challenge, [:]) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail("percent-encoding BuildAuthorizationUrl failed: " + e.ToString())
+			return
+		}
+	}
+	let encParsed = match url.Parse(encUrl) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let encQ = match encParsed.Query() {
+		.Ok(q) => q
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(encQ.Get("client_id"), "id&evil=1+2")
+	t.Equal(encQ.Get("redirect_uri"), "https://app.example/cb?a=1&b=2")
+	t.Equal(encQ.Get("state"), "st&ate=1")
+	t.Equal(encQ.Get("nonce"), "no%20nce")
+	t.Equal(encQ.Get("scope"), "openid read:user")
+
+	// 4. ZeroizeBytes & struct Zeroize() methods.
+	let secretBuf: List[U8] = [0x41u8, 0x42u8, 0x43u8, 0x44u8]
+	ZeroizeBytes(secretBuf)
+	t.Equal(secretBuf[0], 0u8)
+	t.Equal(secretBuf[1], 0u8)
+	t.Equal(secretBuf[2], 0u8)
+	t.Equal(secretBuf[3], 0u8)
+
+	var tsClear = ts3600
+	tsClear.Zeroize()
+	t.Equal(tsClear.accessToken, "")
+	t.Equal(tsClear.refreshToken, "")
+	t.Equal(tsClear.idToken, "")
+	t.Equal(tsClear.expiresAtUnixSec, 0)
+
+	var cfgClear = OAuthTestConfig()
+	cfgClear.Zeroize()
+	t.Equal(cfgClear.clientSecret, "")
+
+	var pkceClear = pkce
+	pkceClear.Zeroize()
+	t.Equal(pkceClear.verifier, "")
+	t.Equal(pkceClear.challenge, "")
+
+	var reqClear = TokenRequest.New("authorization_code")
+		.WithClient("c", "sec")
+		.WithAuthorizationCode("code", "https://app.example/cb", pkce.verifier)
+		.WithRefreshToken("rt")
+	reqClear.Zeroize()
+	t.Equal(reqClear.clientSecret, "")
+	t.Equal(reqClear.code, "")
+	t.Equal(reqClear.codeVerifier, "")
+	t.Equal(reqClear.refreshToken, "")
+}

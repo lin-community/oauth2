@@ -9,6 +9,7 @@
 @file:When(BuildTarget.HAS_NET)
 
 import jwt
+import std.crypto
 import tls
 
 /// HTTPS OAuth 2.0 / OIDC client.
@@ -104,8 +105,14 @@ def OAuthClient {
 			tc.alpnProtocols = alpn
 		}
 		let resp = match tls.HttpsRequestWithLimits("POST", urlStr, headers, body, tc, 65_536, self.limits.maxResponseBytes) {
-			.Ok(r) => r
-			.Err(e) => return .Err(MapTransportError(e))
+			.Ok(r) => {
+				crypto.Zeroize(body.AsSlice())
+				r
+			}
+			.Err(e) => {
+				crypto.Zeroize(body.AsSlice())
+				return .Err(MapTransportError(e))
+			}
 		}
 		if resp.statusCode >= 300 && resp.statusCode < 400 {
 			return .Err(OAuthError.New(.SecurityViolation, "oauth2: token endpoint redirect is forbidden (HTTP ${resp.statusCode})"))
@@ -163,7 +170,9 @@ def OAuthClient {
 			codeVerifier,
 		)
 		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
-		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		let parsed = ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		crypto.Zeroize(resp.body.AsSlice())
+		parsed
 	}
 
 	/// Exchanges an authorization code using a generated `PkcePair`.
@@ -175,21 +184,27 @@ def OAuthClient {
 	pub fun ClientCredentials(self, scope: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
 		let form = try BuildClientCredentialsForm(self.cfg.clientId, self.cfg.clientSecret, scope)
 		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
-		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		let parsed = ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		crypto.Zeroize(resp.body.AsSlice())
+		parsed
 	}
 
 	/// Performs a refresh-token grant request.
 	pub fun RefreshToken(self, refreshToken: String, scope: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
 		let form = try BuildRefreshTokenForm(self.cfg.clientId, self.cfg.clientSecret, refreshToken, scope)
 		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
-		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		let parsed = ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		crypto.Zeroize(resp.body.AsSlice())
+		parsed
 	}
 
 	/// Performs an RFC 8628 device-code token request.
 	pub fun DeviceToken(self, deviceCode: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
 		let form = try BuildDeviceCodeForm(self.cfg.clientId, self.cfg.clientSecret, deviceCode)
 		let resp = try self.PostForm(self.cfg.tokenEndpoint, form)
-		ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		let parsed = ParseTokenResponse(resp.statusCode, jwt.BytesToString(resp.body), nowUnixSec)
+		crypto.Zeroize(resp.body.AsSlice())
+		parsed
 	}
 
 	/// Fetches and validates the OIDC discovery document for `cfg.issuer`.

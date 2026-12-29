@@ -14,13 +14,19 @@ pub fun ConstantTimeEqual(a: String, b: String) -> Bool {
 
 /// Verifies the OAuth2 callback `state` against `expectedState` in constant time.
 ///
-/// Rejects empty expected/received states with `InvalidState`/`InvalidConfig`.
+/// Rejects empty or control-character-bearing states with `InvalidConfig`/`InvalidState`.
 pub fun VerifyCallbackState(expectedState: String, receivedState: String) -> Unit ! OAuthError {
 	if expectedState.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected state must not be empty"))
 	}
+	if HasControlOrNul(expectedState) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected state contains control characters"))
+	}
 	if receivedState.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidState, "oauth2: callback state is missing"))
+	}
+	if HasControlOrNul(receivedState) {
+		return .Err(OAuthError.New(.InvalidState, "oauth2: callback state contains control characters"))
 	}
 	if !ConstantTimeEqual(expectedState, receivedState) {
 		return .Err(OAuthError.New(.InvalidState, "oauth2: callback state mismatch"))
@@ -33,8 +39,14 @@ pub fun VerifyNonce(expectedNonce: String, receivedNonce: String) -> Unit ! OAut
 	if expectedNonce.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected nonce must not be empty"))
 	}
+	if HasControlOrNul(expectedNonce) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: expected nonce contains control characters"))
+	}
 	if receivedNonce.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token nonce is missing"))
+	}
+	if HasControlOrNul(receivedNonce) {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token nonce contains control characters"))
 	}
 	if !ConstantTimeEqual(expectedNonce, receivedNonce) {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token nonce mismatch"))
@@ -100,6 +112,39 @@ pub fun IsValidPkceS256Challenge(challenge: String) -> Bool {
 	true
 }
 
+/// Computes the RFC 7636 §4.2 S256 code challenge `BASE64URL(SHA256(ASCII(verifier)))`.
+/// Rejects verifiers outside 43..128 RFC 7636 unreserved characters (`[A-Za-z0-9-._~]`).
+pub fun ComputePkceS256Challenge(verifier: String) -> String ! OAuthError {
+	if !IsValidPkceVerifier(verifier) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: code_verifier must be 43..128 RFC 7636 unreserved characters"))
+	}
+	let digest = crypto.Sha256(verifier.Bytes())
+	let challenge = encoding.Base64UrlEncode(digest.AsSlice())
+	crypto.Zeroize(digest.AsSlice())
+	.Ok(challenge)
+}
+
+/// Verifies a PKCE `verifier` against `expectedChallenge` requiring `method == "S256"`.
+///
+/// Rejects PKCE downgrade (`plain` or any non-`S256` method), malformed/out-of-bounds
+/// verifiers or challenges, and mismatched digests using constant-time comparison.
+pub fun VerifyPkceS256(verifier: String, expectedChallenge: String, method: String) -> Unit ! OAuthError {
+	if method != "S256" {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: PKCE method must be S256 (plain downgrade forbidden)"))
+	}
+	if !IsValidPkceVerifier(verifier) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: code_verifier must be 43..128 RFC 7636 unreserved characters"))
+	}
+	if !IsValidPkceS256Challenge(expectedChallenge) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: expected PKCE S256 challenge is invalid"))
+	}
+	let actual = try ComputePkceS256Challenge(verifier)
+	if !ConstantTimeEqual(actual, expectedChallenge) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: PKCE S256 challenge verification failed"))
+	}
+	.Ok(.())
+}
+
 fun PkceFromRandom32(random32: List[U8]) -> PkcePair ! OAuthError {
 	if random32.Len() != 32 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: PKCE entropy must be exactly 32 bytes"))
@@ -107,6 +152,7 @@ fun PkceFromRandom32(random32: List[U8]) -> PkcePair ! OAuthError {
 	let verifier = encoding.Base64UrlEncode(random32.AsSlice())
 	let digest = crypto.Sha256(verifier.Bytes())
 	let challenge = encoding.Base64UrlEncode(digest.AsSlice())
+	crypto.Zeroize(digest.AsSlice())
 	.Ok(PkcePair{ verifier: verifier; challenge: challenge; method: "S256" })
 }
 
@@ -115,7 +161,11 @@ fun PkceFromRandom32(random32: List[U8]) -> PkcePair ! OAuthError {
 /// Only `S256` is produced; the downgraded `plain` method is never offered.
 pub fun GeneratePkceS256() -> PkcePair ! OAuthError {
 	match rand.Bytes(32) {
-		.Ok(bytes) => PkceFromRandom32(bytes)
+		.Ok(bytes) => {
+			let res = PkceFromRandom32(bytes)
+			crypto.Zeroize(bytes.AsSlice())
+			res
+		}
 		.Err(e) => .Err(OAuthError.New(.Network, "oauth2: CSPRNG failed: " + e.message))
 	}
 }
@@ -138,13 +188,19 @@ pub fun GeneratePkceS256WithRng(var rng: rand.Rng) -> PkcePair ! OAuthError {
 		}
 		i += 1
 	}
-	PkceFromRandom32(bytes)
+	let res = PkceFromRandom32(bytes)
+	crypto.Zeroize(bytes.AsSlice())
+	res
 }
 
 /// Generates a 256-bit Base64URL random token (43 characters) from OS CSPRNG.
 pub fun GenerateRandomToken() -> String ! OAuthError {
 	match rand.Bytes(32) {
-		.Ok(bytes) => .Ok(encoding.Base64UrlEncode(bytes.AsSlice()))
+		.Ok(bytes) => {
+			let tok = encoding.Base64UrlEncode(bytes.AsSlice())
+			crypto.Zeroize(bytes.AsSlice())
+			.Ok(tok)
+		}
 		.Err(e) => .Err(OAuthError.New(.Network, "oauth2: CSPRNG failed: " + e.message))
 	}
 }

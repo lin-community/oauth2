@@ -4,6 +4,8 @@
 //! device flow, token response/error mapping, and OIDC discovery parsing.
 
 import jwt
+import std.crypto
+import std.encoding
 import std.json
 import url
 
@@ -20,6 +22,161 @@ fun HasControlOrNul(s: String) -> Bool {
 		let b = s.ByteAt(i)
 		if b < 0x20 as U8 || b == 0x7F as U8 {
 			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Returns `true` when `s` contains any ASCII control char, whitespace (`<= 0x20`), DEL, or non-ASCII byte.
+fun HasWhitespaceOrControl(s: String) -> Bool {
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b <= 0x20 as U8 || b >= 0x7F as U8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Returns `true` when `token` is a valid RFC 6749 §3.3 `scope-token`:
+/// non-empty, consisting solely of `%x21 / %x23-5B / %x5D-7E` (printable ASCII excluding space, `"`, `\`).
+pub fun IsValidScopeToken(token: String) -> Bool {
+	if token.Len() == 0 {
+		return false
+	}
+	var i: I64 = 0
+	for i < token.Len() {
+		let b = token.ByteAt(i)
+		if b < 0x21 as U8 || b > 0x7E as U8 || b == 0x22 as U8 || b == 0x5C as U8 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+/// Strictly parses an RFC 6749 §3.3 space-delimited `scope` string into validated tokens.
+/// Rejects leading/trailing/repeated spaces, control characters, and invalid scope-token bytes.
+pub fun ParseScopes(scopeStr: String) -> List[String] ! OAuthError {
+	if scopeStr.Len() == 0 {
+		return .Ok([])
+	}
+	let out: List[String] = []
+	let n = scopeStr.Len()
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= n {
+		if i == n || scopeStr.ByteAt(i) == b' ' {
+			if i == start {
+				return .Err(OAuthError.New(.InvalidConfig, "oauth2: scope contains empty or repeated whitespace"))
+			}
+			let tok = scopeStr.Slice(start, i)
+			if !IsValidScopeToken(tok) {
+				return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope token"))
+			}
+			out.Push(tok)
+			start = i + 1
+		}
+		i += 1
+	}
+	.Ok(out)
+}
+
+/// Returns `true` iff `requiredScope` is an exact space-delimited token in `grantedScope`.
+/// Fails closed (returns `false`) on malformed `grantedScope` or invalid `requiredScope`,
+/// preventing substring spoofing (e.g., `"read"` will never match `"read:admin"`).
+pub fun HasScope(grantedScope: String, requiredScope: String) -> Bool {
+	if !IsValidScopeToken(requiredScope) {
+		return false
+	}
+	let granted = match ParseScopes(grantedScope) {
+		.Ok(list) => list
+		.Err(_) => return false
+	}
+	for s in granted {
+		if s == requiredScope {
+			return true
+		}
+	}
+	false
+}
+
+/// Returns `true` iff every token in `requiredScopes` is an exact token in `grantedScope`.
+/// Fails closed when `grantedScope` is malformed or any required scope is invalid.
+pub fun HasAllScopes(grantedScope: String, requiredScopes: List[String]) -> Bool {
+	let granted = match ParseScopes(grantedScope) {
+		.Ok(list) => list
+		.Err(_) => return false
+	}
+	for req in requiredScopes {
+		if !IsValidScopeToken(req) {
+			return false
+		}
+		var found = false
+		for g in granted {
+			if g == req {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	true
+}
+
+fun IsPctDotAt(s: String, idx: I64, end: I64) -> Bool {
+	if idx + 3 > end {
+		return false
+	}
+	if s.ByteAt(idx) != b'%' || s.ByteAt(idx + 1) != b'2' {
+		return false
+	}
+	let c = s.ByteAt(idx + 2)
+	c == b'e' || c == b'E'
+}
+
+fun IsDotSegment(seg: String) -> Bool {
+	let n = seg.Len()
+	if n == 0 {
+		return false
+	}
+	// Matches ".", "..", "%2e", "%2E", ".%2e", "%2e.", "%2e%2e" (case-insensitive).
+	var pos: I64 = 0
+	var dots: I64 = 0
+	for pos < n {
+		if seg.ByteAt(pos) == b'.' {
+			dots += 1
+			pos += 1
+		} else if IsPctDotAt(seg, pos, n) {
+			dots += 1
+			pos += 3
+		} else {
+			return false
+		}
+		if dots > 2 {
+			return false
+		}
+	}
+	dots == 1 || dots == 2
+}
+
+fun HasPathTraversalSegment(rawPath: String) -> Bool {
+	let n = rawPath.Len()
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= n {
+		if i == n || rawPath.ByteAt(i) == b'/' {
+			if i > start {
+				if IsDotSegment(rawPath.Slice(start, i)) {
+					return true
+				}
+			}
+			start = i + 1
 		}
 		i += 1
 	}
@@ -48,6 +205,12 @@ fun ValidateHttpsUrlParsed(rawUrl: String, allowInsecureLoopback: Bool, fieldNam
 	if HasControlOrNul(rawUrl) {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL contains control characters"))
 	}
+	if rawUrl.Contains("#") {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain a fragment"))
+	}
+	if rawUrl.Contains("\\") {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain backslashes"))
+	}
 	let parsed = match url.Parse(rawUrl) {
 		.Ok(u) => u
 		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid ${fieldName} URL: " + e.ToString()))
@@ -59,7 +222,7 @@ fun ValidateHttpsUrlParsed(rawUrl: String, allowInsecureLoopback: Bool, fieldNam
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must include a host"))
 	}
 	if parsed.fragment.Len() > 0 {
-		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not contain a fragment"))
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain a fragment"))
 	}
 	if parsed.scheme == "https" {
 		return .Ok(parsed)
@@ -74,6 +237,55 @@ fun ValidateHttpsUrlParsed(rawUrl: String, allowInsecureLoopback: Bool, fieldNam
 /// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs).
 pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> Unit ! OAuthError {
 	_ = try ValidateHttpsUrlParsed(rawUrl, allowInsecureLoopback, fieldName)
+	.Ok(.())
+}
+
+/// Validates an OAuth 2.0 `redirect_uri` per RFC 6749 §3.1.2 & RFC 9700:
+/// rejects control/CRLF/NUL bytes, `#` fragments (including empty `#`), backslashes,
+/// userinfo, dot-segment path traversal (`.` / `..` / `%2e%2e`), and non-HTTPS schemes
+/// (except opt-in loopback).
+pub fun ValidateRedirectUri(redirectUri: String, allowInsecureLoopback: Bool) -> Unit ! OAuthError {
+	let parsed = try ValidateHttpsUrlParsed(redirectUri, allowInsecureLoopback, "redirect URI")
+	if HasPathTraversalSegment(parsed.path) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect URI must not contain path traversal segments"))
+	}
+	// Also scan raw path portion before `?` in case percent-encoded dot segments were normalized by parser.
+	var schemeEnd: I64 = 0
+	if redirectUri.StartsWith("https://") {
+		schemeEnd = 8
+	} else if redirectUri.StartsWith("http://") {
+		schemeEnd = 7
+	}
+	var pathStart = schemeEnd
+	for pathStart < redirectUri.Len() && redirectUri.ByteAt(pathStart) != b'/' &&
+			redirectUri.ByteAt(pathStart) != b'?' {
+		pathStart += 1
+	}
+	if pathStart < redirectUri.Len() && redirectUri.ByteAt(pathStart) == b'/' {
+		var pathEnd = pathStart
+		for pathEnd < redirectUri.Len() && redirectUri.ByteAt(pathEnd) != b'?' {
+			pathEnd += 1
+		}
+		if HasPathTraversalSegment(redirectUri.Slice(pathStart, pathEnd)) {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect URI must not contain path traversal segments"))
+		}
+	}
+	.Ok(.())
+}
+
+/// Enforces strict byte-for-byte exact `redirect_uri` matching (RFC 6749 §3.1.2.3 & RFC 9700 §4.1.1)
+/// to defeat open-redirect attacks via scheme, host, port, path, trailing slash, query, fragment,
+/// userinfo, traversal, or CRLF mismatches.
+pub fun VerifyRedirectUriExact(
+	registeredUri: String,
+	requestedUri: String,
+	allowInsecureLoopback: Bool,
+) -> Unit ! OAuthError {
+	try ValidateRedirectUri(registeredUri, allowInsecureLoopback)
+	try ValidateRedirectUri(requestedUri, allowInsecureLoopback)
+	if registeredUri != requestedUri {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect_uri mismatch"))
+	}
 	.Ok(.())
 }
 
@@ -99,10 +311,10 @@ pub fun ValidateOAuthConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
 		try ValidateHttpsUrl(cfg.issuer, cfg.allowInsecureLoopback, "issuer")
 	}
 	if cfg.redirectUri.Len() > 0 {
-		try ValidateHttpsUrl(cfg.redirectUri, cfg.allowInsecureLoopback, "redirect URI")
+		try ValidateRedirectUri(cfg.redirectUri, cfg.allowInsecureLoopback)
 	}
 	for s in cfg.scopes {
-		if HasControlOrNul(s) || s.Contains(" ") {
+		if !IsValidScopeToken(s) {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
 		}
 	}
@@ -112,6 +324,9 @@ pub fun ValidateOAuthConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
 fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> url.Url ! OAuthError {
 	if cfg.clientId.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if HasControlOrNul(cfg.clientId) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId contains control characters"))
 	}
 	if cfg.authorizationEndpoint.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: authorizationEndpoint must not be empty"))
@@ -124,9 +339,9 @@ fun ValidateAuthUrlConfig(cfg: OAuthConfig) -> url.Url ! OAuthError {
 		cfg.allowInsecureLoopback,
 		"authorization endpoint",
 	)
-	try ValidateHttpsUrl(cfg.redirectUri, cfg.allowInsecureLoopback, "redirect URI")
+	try ValidateRedirectUri(cfg.redirectUri, cfg.allowInsecureLoopback)
 	for s in cfg.scopes {
-		if HasControlOrNul(s) || s.Contains(" ") {
+		if !IsValidScopeToken(s) {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
 		}
 	}
@@ -269,6 +484,9 @@ pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
 		if req.redirectUri.Len() == 0 {
 			return .Err(OAuthError.New(.InvalidConfig, "oauth2: redirectUri must not be empty"))
 		}
+		if req.redirectUri.Contains("#") || req.redirectUri.Contains("\\") {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirectUri must not contain fragment or backslash"))
+		}
 		if !IsValidPkceVerifier(req.codeVerifier) {
 			return .Err(OAuthError.New(.SecurityViolation, "oauth2: code_verifier must be 43..128 RFC 7636 unreserved characters"))
 		}
@@ -287,6 +505,9 @@ pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
 		isDevice = true
 	} else {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: unsupported grant_type '${req.grantType}'"))
+	}
+	if req.scope.Len() > 0 {
+		_ = try ParseScopes(req.scope)
 	}
 
 	// Emit fields in exact lexicographical order matching `url.Values.Encode()`:
@@ -362,6 +583,37 @@ pub fun BuildDeviceCodeForm(clientId: String, clientSecret: String, deviceCode: 
 		.WithClient(clientId, clientSecret)
 		.WithDeviceCode(deviceCode)
 	BuildTokenRequestForm(req)
+}
+
+/// Builds an RFC 6749 §2.3.1 HTTP `Authorization: Basic ...` header for `client_secret_basic`.
+///
+/// Rejects empty `clientId` and any control/CRLF/NUL characters in credentials, applies
+/// `application/x-www-form-urlencoded` encoding to both components per RFC 6749 §2.3.1,
+/// Base64-encodes `encId:encSecret`, and volatile-zeroizes the intermediate credential buffer.
+pub fun BuildBasicAuthHeader(clientId: String, clientSecret: String) -> String ! OAuthError {
+	if clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if HasControlOrNul(clientId) || HasControlOrNul(clientSecret) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: client credentials contain forbidden control characters"))
+	}
+	let encId = url.QueryEscape(clientId)
+	let encSec = url.QueryEscape(clientSecret)
+	let raw = List[U8].WithCapacity(encId.Len() + 1 + encSec.Len())
+	var i: I64 = 0
+	for i < encId.Len() {
+		raw.Push(encId.ByteAt(i))
+		i += 1
+	}
+	raw.Push(b':')
+	var j: I64 = 0
+	for j < encSec.Len() {
+		raw.Push(encSec.ByteAt(j))
+		j += 1
+	}
+	let b64 = encoding.Base64Encode(raw.AsSlice())
+	crypto.Zeroize(raw.AsSlice())
+	.Ok("Basic " + b64)
 }
 
 fun ParseJsonObjectStrict(body: String, kind: OAuthErrorKind, what: String) -> Map[String, json.Value] ! OAuthError {
@@ -465,15 +717,37 @@ pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenS
 	if accessToken.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'access_token' must not be empty"))
 	}
+	if HasWhitespaceOrControl(accessToken) {
+		return .Err(OAuthError.New(
+			.SecurityViolation,
+			"oauth2: token response 'access_token' contains forbidden header or control characters",
+		))
+	}
 	let tokenType = try RequireJsonString(entries, "token_type", .InvalidToken, "token response")
 	if tokenType.Len() == 0 {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'token_type' must not be empty"))
 	}
+	if HasWhitespaceOrControl(tokenType) {
+		return .Err(OAuthError.New(
+			.SecurityViolation,
+			"oauth2: token response 'token_type' contains forbidden header or control characters",
+		))
+	}
 	let refreshToken = try OptionalJsonString(entries, "refresh_token", .InvalidToken, "token response")
+	if HasControlOrNul(refreshToken) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'refresh_token' contains control characters"))
+	}
 	let scope = try OptionalJsonString(entries, "scope", .InvalidToken, "token response")
+	if HasControlOrNul(scope) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'scope' contains control characters"))
+	}
 	let idToken = try OptionalJsonString(entries, "id_token", .InvalidToken, "token response")
+	if HasControlOrNul(idToken) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'id_token' contains control characters"))
+	}
 
 	var expiresIn: I64 = 0
+	var hasExpiresIn = false
 	match entries.Get("expires_in") {
 		.None => {}
 		.Some(v) => match v {
@@ -482,6 +756,7 @@ pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenS
 					return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'expires_in' must be non-negative"))
 				}
 				expiresIn = n
+				hasExpiresIn = true
 			}
 			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'expires_in' must be an integer"))
 		}
@@ -489,9 +764,11 @@ pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenS
 
 	let issuedAt = if nowUnixSec < 0 { 0 } else { nowUnixSec }
 	var expiresAt: I64 = 0
-	if issuedAt > 0 && expiresIn > 0 {
+	if issuedAt > 0 && hasExpiresIn {
 		if issuedAt <= I64_MAX_VAL - expiresIn {
 			expiresAt = issuedAt + expiresIn
+		} else {
+			expiresAt = I64_MAX_VAL
 		}
 	}
 	.Ok(TokenSet{

@@ -1,6 +1,12 @@
 //! Core configuration, token, PKCE, discovery, and OIDC option types for `oauth2`.
 
 import jwt
+import std.crypto
+
+/// Securely overwrites every byte of `buf` with zero using volatile stores (`std.crypto.Zeroize`).
+pub fun ZeroizeBytes(buf: List[U8]) {
+	crypto.Zeroize(buf.AsSlice())
+}
 
 /// Default clock-skew tolerance in seconds for `exp`/`nbf`/`iat` checks.
 pub const DEFAULT_CLOCK_SKEW_SEC: I64 = 60
@@ -129,6 +135,11 @@ def OAuthConfig {
 		}
 		sb.Build()
 	}
+
+	/// Clears the sensitive `clientSecret` reference on this config struct.
+	pub fun Zeroize(var self) {
+		self.clientSecret = ""
+	}
 }
 
 /// Result of a successful token-endpoint exchange.
@@ -152,6 +163,29 @@ def TokenSet {
 		nowUnixSec >= self.expiresAtUnixSec
 	}
 
+	/// Returns `true` when an `expires_in` was provided and `nowUnixSec` is within `skewSec`
+	/// of expiry (`nowUnixSec >= expiresAtUnixSec - skewSec`, overflow-safe).
+	pub fun IsExpiredAtWithSkew(self, nowUnixSec: I64, skewSec: I64) -> Bool {
+		if self.expiresAtUnixSec <= 0 {
+			return false
+		}
+		let skew = if skewSec < 0 { 0 } else { skewSec }
+		if self.expiresAtUnixSec <= skew {
+			return true
+		}
+		nowUnixSec >= self.expiresAtUnixSec - skew
+	}
+
+	/// Returns `true` when `requiredScope` is an exact space-delimited token in `self.scope`.
+	pub fun HasScope(self, requiredScope: String) -> Bool {
+		HasScope(self.scope, requiredScope)
+	}
+
+	/// Returns `true` when every scope in `requiredScopes` is an exact token in `self.scope`.
+	pub fun HasAllScopes(self, requiredScopes: List[String]) -> Bool {
+		HasAllScopes(self.scope, requiredScopes)
+	}
+
 	/// Returns `true` when a refresh token is present.
 	pub fun HasRefreshToken(self) -> Bool {
 		self.refreshToken.Len() > 0
@@ -161,6 +195,30 @@ def TokenSet {
 	pub fun BearerHeader(self) -> String {
 		"Bearer " + self.accessToken
 	}
+
+	/// Validates `accessToken` against HTTP header injection (`\r`, `\n`, `\0`, whitespace,
+	/// control/non-ASCII bytes) and returns `"Bearer <access_token>"`.
+	pub fun AuthorizationHeader(self) -> String ! OAuthError {
+		if self.accessToken.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidToken, "oauth2: accessToken must not be empty"))
+		}
+		if HasWhitespaceOrControl(self.accessToken) {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: accessToken contains forbidden header or control characters"))
+		}
+		.Ok("Bearer " + self.accessToken)
+	}
+
+	/// Clears all secret token fields and expiry metadata from this `TokenSet`.
+	pub fun Zeroize(var self) {
+		self.accessToken = ""
+		self.refreshToken = ""
+		self.idToken = ""
+		self.tokenType = ""
+		self.scope = ""
+		self.expiresIn = 0
+		self.issuedAtUnixSec = 0
+		self.expiresAtUnixSec = 0
+	}
 }
 
 /// PKCE verifier/challenge pair (always S256).
@@ -168,6 +226,14 @@ pub struct PkcePair {
 	pub verifier: String = ""
 	pub challenge: String = ""
 	pub method: String = "S256"
+}
+
+def PkcePair {
+	/// Clears the sensitive PKCE verifier and challenge fields.
+	pub fun Zeroize(var self) {
+		self.verifier = ""
+		self.challenge = ""
+	}
 }
 
 /// RFC 8628 device authorization response.
@@ -312,5 +378,14 @@ def TokenRequest {
 		var next = self
 		next.scope = scope
 		next
+	}
+
+	/// Clears all secret credential/code fields on this `TokenRequest`.
+	pub fun Zeroize(var self) {
+		self.clientSecret = ""
+		self.code = ""
+		self.codeVerifier = ""
+		self.refreshToken = ""
+		self.deviceCode = ""
 	}
 }
