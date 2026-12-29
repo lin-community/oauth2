@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-"lin-community/oauth2" = "0.2.2"
+"lin-community/oauth2" = "0.2.4"
 ```
 
 要求 Lin `>=0.22.0`。依赖：`lin-community/jwt >=0.4.0`、`lin-community/url >=0.2.0`、`lin-community/tls >=0.5.0`。
@@ -78,16 +78,16 @@ pub fun ExchangeAndVerifyExample(code: String, verifier: String, idToken: String
 
 ## 性能基线
 
-历史基线于 2026-12-23 在隔离官方 **Lin 0.20.2**（`aarch64-macos`）实测，命令 `lin bench . --samples 5 --time 200ms`（真实中位数，未跳过任何校验；早于 `0.2.2` 优化）：
+以下为 Apple Silicon（`aarch64-macos`、`Lin 0.22.0-rc.1`、`--opt speed`、零 `unsafe`）下执行 `lin bench . --samples 5 --time 200ms` 的前后对比：
 
-| 基准 | 中位数 | 分配/op | 说明 |
-| :--- | ---: | ---: | :--- |
-| `BenchGeneratePkceS256` | 11.5 µs | 8 | OS CSPRNG + SHA-256 + Base64URL |
-| `BenchBuildAuthUrlWithPkce` | 43.6 µs | 34 | URL 校验 + 确定性 query 编码 |
-| `BenchVerifyOidcClaims` | 1.0 µs | 0 | 对已验签 token 的纯声明校验 |
-| `BenchParseTokenResponse` | 7.7 µs | 4 | 严格 JSON 解析 + token/错误映射 |
-| `BenchJwksCacheLookup` | 0.76 µs | 0 | TTL 内加锁 `kid` 查找 |
-| `BenchVerifyOidcIdTokenEdDsa` | 3.5 ms | 162 | 完整 ID Token 校验（`jwt` 验签 + OIDC 声明），主要耗时为 Ed25519 |
+| 基准 | v0.2.3 基线 | v0.2.4 优化后 | 加速比 | B/op | 分配/op | 说明 |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `BenchParseTokenResponse` | 3.3 us | **903.0 ns** | **3.65×** | **0 B** | **0** | 零分配单遍 RFC 8259 严格扫描器（`188.0 MB/s`） |
+| `BenchBuildAuthUrlWithPkce` | 10.8 us | **3.2 us** | **3.38×** | 586 B | 4 | 零分配 URL 校验 + 单遍有序查询流式构建（`32 -> 4a`） |
+| `BenchGeneratePkceS256` | 944.4 ns | **750.7 ns** | **1.26×** | 97 B | 2 | 栈上 `Array[U8, 32]` OS CSPRNG + SHA-256 + Base64URL（`4 -> 2a`） |
+| `BenchJwksCacheLookup` | 171.6 ns | **141.8 ns** | **1.21×** | 0 B | 0 | 命中快路径 + >4 密钥 O(1) `kidIndex` |
+| `BenchVerifyOidcClaims` | 295.7 ns | **268.5 ns** | **1.10×** | 0 B | 0 | 单受众与空扩展声明快路径 |
+| `BenchVerifyOidcIdTokenEdDsa` | 385.6 us | **361.4 us** | **1.07×** | 3.7 KB | 31 | 完整 Ed25519 验签（`jwt`）+ OIDC 声明 |
 
 ## 已知限制
 

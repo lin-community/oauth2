@@ -1198,3 +1198,102 @@ fun TestTokenExpiryScopeValidationHeaderInjectionAndZeroize(t: ^testing.Test) {
 	t.Equal(reqClear.codeVerifier, "")
 	t.Equal(reqClear.refreshToken, "")
 }
+
+@Test
+fun TestFastPathParityTokenAuthUrlAndJwksIndex(t: ^testing.Test) {
+	let pkce = OAuthTestPkce()
+	let cfg = OAuthTestConfig()
+
+	// 1. BuildAuthorizationUrl fast path (0 extra, 1 extra, multi unsorted extra, pre-existing query)
+	let u0 = match BuildAuthorizationUrl(cfg, "st-0", "no-0", pkce.challenge, [:]) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(
+		u0.StartsWith("https://issuer.example/authorize?client_id=client-1&code_challenge="),
+		"sorted query prefix",
+	)
+
+	let multiExtra: Map[String, String] = ["z_last": "1 2", "a_first": "x+y", "prompt": "consent"]
+	let uMulti = match BuildAuthorizationUrl(cfg, "st-1", "no-1", pkce.challenge, multiExtra) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(uMulti.Contains("?a_first=x%2By&client_id=client-1&"), "a_first sorted before client_id")
+	t.Assert(uMulti.Contains("&prompt=consent&redirect_uri="), "prompt sorted between nonce and redirect_uri")
+	t.Assert(uMulti.EndsWith("&state=st-1&z_last=1+2"), "z_last sorted after state")
+
+	// Pre-existing query parameters in authorizationEndpoint fall back cleanly.
+	var cfgWithQuery = cfg
+	cfgWithQuery.authorizationEndpoint = "https://issuer.example/authorize?tenant=acme"
+	let uQuery = match BuildAuthorizationUrl(cfgWithQuery, "st-2", "", pkce.challenge, ["prompt": "login"]) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(uQuery.Contains("tenant=acme"), "existing query param preserved")
+	t.Assert(uQuery.Contains("prompt=login"), "extra param merged")
+
+	// 2. ParseTokenResponse fast-path vs fallback parity & strict RFC 8259 edge cases.
+	let escaped = #"{"access_token":"tok\u002d1","token_type":"Bearer","expires_in":0,"extra_key":"ignored"}"#
+	match ParseTokenResponse(200, escaped, 1000) {
+		.Ok(ts) => {
+			t.Equal(ts.accessToken, "tok-1")
+			t.Equal(ts.expiresIn, 0)
+			t.Equal(ts.expiresAtUnixSec, 1000)
+		}
+		.Err(e) => t.Fail("escaped/unknown-key token response must fall back cleanly: " + e.ToString())
+	}
+	let badFastCases: List[String] = [
+		#"{"access_token":"a","access_token":"b","token_type":"Bearer"}"#,
+		#"{"access_token":"a","token_type":"Bearer","expires_in":01}"#,
+		#"{"access_token":"a","token_type":"Bearer","expires_in":3.5}"#,
+		#"{"access_token":"a","token_type":"Bearer","expires_in":-1}"#,
+		#"{"access_token":"a","token_type":"Bearer","expires_in":1e2}"#,
+		#"{"access_token":"a","token_type":"Bearer"} trailing"#,
+	]
+	for bad in badFastCases {
+		if let .Ok(_) = ParseTokenResponse(200, bad, 1000) {
+			t.Fail("malformed token JSON must be rejected: " + bad)
+		}
+	}
+
+	// 3. JwksCache >4 keys exercises kidIndex O(1) lookup path.
+	let jwks6Json = #"{"keys":["# +
+		#"{"kty":"OKP","crv":"Ed25519","kid":"k1","use":"sig","alg":"EdDSA","x":""# + TEST_ED_X1 +
+		"\"}," + #"{"kty":"OKP","crv":"Ed25519","kid":"k2","use":"sig","alg":"EdDSA","x":""# +
+		TEST_ED_X2 + "\"}," +
+		#"{"kty":"OKP","crv":"Ed25519","kid":"k3","use":"sig","alg":"EdDSA","x":""# + TEST_ED_X1 +
+		"\"}," + #"{"kty":"OKP","crv":"Ed25519","kid":"k4","use":"sig","alg":"EdDSA","x":""# +
+		TEST_ED_X2 + "\"}," +
+		#"{"kty":"OKP","crv":"Ed25519","kid":"k5","use":"sig","alg":"EdDSA","x":""# + TEST_ED_X1 +
+		"\"}," + #"{"kty":"OKP","crv":"Ed25519","kid":"k6","use":"sig","alg":"EdDSA","x":""# +
+		TEST_ED_X2 + "\"}" + "]}"
+	let jwks6 = match jwt.ParseJwkSet(jwks6Json) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let cache = JwksCache.NewAt(jwks6, JwksCacheOptions.New(300, 30), 1000)
+	let fetcher: () -> jwt.JwkSet ! OAuthError = () => { .Ok(jwks6) }
+	match cache.FindOrRefresh("k6", 1010, fetcher) {
+		.Ok(k) => t.Equal(k.kid, "k6")
+		.Err(e) => t.Fail("kidIndex lookup failed: " + e.ToString())
+	}
+	t.Equal(cache.RefreshCount(), 0)
+	match cache.FindOrRefresh("missing-kid", 1010, fetcher) {
+		.Ok(_) => t.Fail("missing kid must fail")
+		.Err(e) => t.Equal(e.kind, OAuthErrorKind.InvalidToken)
+	}
+	t.Equal(cache.RefreshCount(), 1)
+}

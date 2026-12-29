@@ -19,7 +19,7 @@ Pure-Lin Sans-IO OAuth 2.0 (RFC 6749 / RFC 7636 PKCE / RFC 8628 Device Flow) and
 
 ```toml
 [dependencies]
-"lin-community/oauth2" = "0.2.2"
+"lin-community/oauth2" = "0.2.4"
 ```
 
 Requires Lin `>=0.22.0`. Dependencies: `lin-community/jwt >=0.4.0`, `lin-community/url >=0.2.0`, `lin-community/tls >=0.5.0`.
@@ -78,16 +78,16 @@ pub fun ExchangeAndVerifyExample(code: String, verifier: String, idToken: String
 
 ## Performance Baselines
 
-Historical baseline measured on 2026-12-23 with isolated official **Lin 0.20.2** (`aarch64-macos`), `lin bench . --samples 5 --time 200ms` (real medians, no validation bypassed; prior to `0.2.2` optimizations):
+Measured with `lin bench . --samples 5 --time 200ms` on Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `--opt speed`, `0 unsafe`):
 
-| Benchmark | Median | Allocs/op | Notes |
-| :--- | ---: | ---: | :--- |
-| `BenchGeneratePkceS256` | 11.5 µs | 8 | OS CSPRNG + SHA-256 + Base64URL |
-| `BenchBuildAuthUrlWithPkce` | 43.6 µs | 34 | URL validation + deterministic query encoding |
-| `BenchVerifyOidcClaims` | 1.0 µs | 0 | claims-only validation of an already signature-verified token |
-| `BenchParseTokenResponse` | 7.7 µs | 4 | strict JSON parse + token/error mapping |
-| `BenchJwksCacheLookup` | 0.76 µs | 0 | locked in-TTL `kid` lookup |
-| `BenchVerifyOidcIdTokenEdDsa` | 3.5 ms | 162 | full ID token verify (signature via `jwt` + OIDC claims); Ed25519 dominated |
+| Benchmark | v0.2.3 Baseline | v0.2.4 Optimized | Speedup | B/op | allocs/op | Notes |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `BenchParseTokenResponse` | 3.3 us | **903.0 ns** | **3.65×** | **0 B** | **0** | zero-alloc single-pass RFC 8259 flat scanner (`188.0 MB/s`) |
+| `BenchBuildAuthUrlWithPkce` | 10.8 us | **3.2 us** | **3.38×** | 586 B | 4 | zero-alloc URL validator + single-pass sorted query builder (`32 -> 4a`) |
+| `BenchGeneratePkceS256` | 944.4 ns | **750.7 ns** | **1.26×** | 97 B | 2 | stack `Array[U8, 32]` OS CSPRNG + SHA-256 + Base64URL (`4 -> 2a`) |
+| `BenchJwksCacheLookup` | 171.6 ns | **141.8 ns** | **1.21×** | 0 B | 0 | lock fast path + O(1) `kidIndex` for >4 keys |
+| `BenchVerifyOidcClaims` | 295.7 ns | **268.5 ns** | **1.10×** | 0 B | 0 | single-aud & empty-extra fast paths |
+| `BenchVerifyOidcIdTokenEdDsa` | 385.6 us | **361.4 us** | **1.07×** | 3.7 KB | 31 | full Ed25519 signature (`jwt`) + OIDC claims |
 
 ## Known Limitations
 
