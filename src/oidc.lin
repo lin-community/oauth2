@@ -5,8 +5,6 @@ import jwt
 import std.crypto
 import std.encoding
 
-const I64_MAX_VAL: I64 = 9223372036854775807
-
 fun MapJwtVerifyError(err: jwt.JwtError) -> OAuthError {
 	let message = err.message
 	if err.kind == .InvalidAlgorithm || message.Contains("none") ||
