@@ -1,6 +1,8 @@
 # oauth2
 
-纯 Lin 实现的 Sans-IO OAuth 2.0（RFC 6749 / RFC 7636 PKCE / RFC 8628 Device Flow）与 OIDC Core 1.0 客户端，内置 JWKS 缓存、完整 ID Token 校验与轻量 TLS 1.3 HTTPS 传输层，适用于 [Lin](https://github.com/linlang-dev/lin) 语言。
+[English](README.md) | 简体中文
+
+纯 Lin 实现的 Sans-IO OAuth 2.0（RFC 6749 / RFC 7636 PKCE / RFC 8628 Device Flow）与 OIDC Core 1.0 客户端，内置 JWKS 缓存、完整 ID Token 校验与轻量 TLS 1.3 HTTPS 传输层，适用于 [Lin](https://github.com/linlang-dev/lin) 语言。要求 Lin `>=0.22.0`。
 
 ## 特性
 
@@ -9,18 +11,18 @@
 - **State 与 Nonce**：`GenerateState`/`GenerateNonce` 生成 256-bit CSPRNG 值；`VerifyCallbackState` 与 `VerifyNonce` 使用 `ConstantTimeEqual` 恒定时间比较。
 - **严格端点安全**：授权、Token、issuer、JWKS 与 redirect URL 强制 `https://`；明文 `http://localhost`/`http://127.0.0.1` 仅在 `OAuthConfig.allowInsecureLoopback = true` 时放行；拒绝 userinfo 与 fragment。
 - **Token 授权模式**：`BuildTokenRequestForm` 支持 Authorization Code + PKCE、Client Credentials、Refresh Token 与 RFC 8628 Device Code；`ParseTokenResponse` 校验 `access_token`/`token_type`/`expires_in` 并将 RFC 6749 错误（`invalid_grant`、`invalid_client`、`slow_down`、`authorization_pending` 等）映射为结构化 `OAuthError`。
-- **OIDC ID Token 全量校验**：`VerifyOidcIdToken` 强制精确 `iss`、`aud` 包含 `clientId`、多 audience 时 `azp == clientId`（只要存在 `azp` 即校验）、必需 `sub`/`exp`/`iat`、`exp`/`nbf`/`iat` 时钟偏移、恒定时间 `nonce`，以及存在时的 `at_hash`（SHA-256/384/512；EdDSA 使用 SHA-512）。签名校验复用 `lin-community/jwt` 0.2.0。
+- **OIDC ID Token 全量校验**：`VerifyOidcIdToken` 强制精确 `iss`、`aud` 包含 `clientId`、多 audience 时 `azp == clientId`（只要存在 `azp` 即校验）、必需 `sub`/`exp`/`iat`、`exp`/`nbf`/`iat` 时钟偏移、恒定时间 `nonce`，以及存在时的零拷贝 `at_hash`（SHA-256/384/512；EdDSA 使用 SHA-512）。签名校验复用 `lin-community/jwt >=0.4.0`。
 - **并发安全 `JwksCache`**：使用 `Channel[Bool]` 信号量保护缓存、TTL 过期与未知 `kid` 刷新；刷新尝试受 `minRefreshIntervalSec = 30` 冷却限流，防止 JWKS 端点缓存击穿。
-- **轻量 HTTPS 客户端**：`OAuthClient` 基于 `lin-community/tls` 0.2.0 的 `tls.HttpsRequestWithLimits`，默认开启证书与主机名校验，Token/Discovery/JWKS 端点拒绝重定向，并设置 256 KiB 响应体硬上限。
+- **轻量 HTTPS 客户端**：`OAuthClient` 基于 `lin-community/tls >=0.5.0` 的 `tls.HttpsRequestWithLimits`，默认开启证书与主机名校验，Token/Discovery/JWKS 端点拒绝重定向，并设置 256 KiB 响应体硬上限。`0.2.2` 已迁移弃用 `std` API、消除重复 URL 解析、直接有序构建 Token 表单并减少 OIDC 声明重复查找。
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/oauth2" = "0.1.0"
+"lin-community/oauth2" = "0.2.2"
 ```
 
-要求 Lin `>=0.20.0`。依赖：`lin-community/jwt >=0.2.0`、`lin-community/url >=0.1.5`、`lin-community/tls >=0.2.0`。
+要求 Lin `>=0.22.0`。依赖：`lin-community/jwt >=0.4.0`、`lin-community/url >=0.2.0`、`lin-community/tls >=0.5.0`。
 
 ## 使用示例
 
@@ -76,7 +78,7 @@ pub fun ExchangeAndVerifyExample(code: String, verifier: String, idToken: String
 
 ## 性能基线
 
-2026-12-23 于隔离官方 **Lin 0.20.2**（`aarch64-macos`）实测，命令 `lin bench . --samples 5 --time 200ms`（真实中位数，未跳过任何校验）：
+历史基线于 2026-12-23 在隔离官方 **Lin 0.20.2**（`aarch64-macos`）实测，命令 `lin bench . --samples 5 --time 200ms`（真实中位数，未跳过任何校验；早于 `0.2.2` 优化）：
 
 | 基准 | 中位数 | 分配/op | 说明 |
 | :--- | ---: | ---: | :--- |
@@ -89,7 +91,6 @@ pub fun ExchangeAndVerifyExample(code: String, verifier: String, idToken: String
 
 ## 已知限制
 
-- **发版后索引可用性**：本包声明 `lin-community/jwt >=0.2.0`；在 `jwt 0.2.0` 发布到公共包索引前，`oauth2` 的 `lin fetch` 无法解析 `jwt@0.2.0`（本地开发使用临时 path 依赖验证，最终提交不包含 path 依赖）。
 - **传输范围**：`OAuthClient` 仅支持 `client_secret_post` 表单凭证（不支持 `client_secret_basic`、mTLS、private_key_jwt/client assertions、DPoP、PAR、JAR）；不提供 userinfo/logout 执行辅助函数。
 - **重定向策略**：Token/Discovery/JWKS 端点所有 HTTP 3xx 均拒收，不提供跟随重定向选项。
 - **JWKS 缓存持久化**：`JwksCache` 仅内存缓存，不支持磁盘持久化或后台刷新；刷新在信号量内同步执行。

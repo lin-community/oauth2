@@ -1,6 +1,8 @@
 # oauth2
 
-Pure-Lin Sans-IO OAuth 2.0 (RFC 6749 / RFC 7636 PKCE / RFC 8628 Device Flow) and OIDC Core 1.0 client with JWKS caching, full ID Token validation, and a thin TLS 1.3 HTTPS transport for the [Lin](https://github.com/linlang-dev/lin) programming language.
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin Sans-IO OAuth 2.0 (RFC 6749 / RFC 7636 PKCE / RFC 8628 Device Flow) and OIDC Core 1.0 client with JWKS caching, full ID Token validation, and a thin TLS 1.3 HTTPS transport for the [Lin](https://github.com/linlang-dev/lin) programming language. Requires Lin `>=0.22.0`.
 
 ## Features
 
@@ -9,18 +11,18 @@ Pure-Lin Sans-IO OAuth 2.0 (RFC 6749 / RFC 7636 PKCE / RFC 8628 Device Flow) and
 - **State & Nonce**: `GenerateState` / `GenerateNonce` use 256-bit CSPRNG values; `VerifyCallbackState` and `VerifyNonce` use constant-time comparison (`ConstantTimeEqual`).
 - **Strict Endpoint Security**: `https://` is required for authorization, token, issuer, JWKS, and redirect URLs; plaintext `http://localhost` / `http://127.0.0.1` is allowed only with `OAuthConfig.allowInsecureLoopback = true`. Userinfo and fragments are rejected.
 - **Token Grants**: `BuildTokenRequestForm` supports authorization code + PKCE, client credentials, refresh token, and RFC 8628 device code grants with deterministic `url.Values` form encoding. `ParseTokenResponse` validates `access_token`/`token_type`/`expires_in` and maps RFC 6749 errors (`invalid_grant`, `invalid_client`, `slow_down`, `authorization_pending`, etc.) into structured `OAuthError` values.
-- **OIDC ID Token Validation**: `VerifyOidcIdToken` enforces exact `iss`, `aud` contains `clientId`, `azp == clientId` for multi-audience tokens (and whenever present), required `sub`/`exp`/`iat`, `exp`/`nbf`/`iat` clock-skew checks, constant-time `nonce`, and `at_hash` (SHA-256/384/512; EdDSA uses SHA-512) when present. Signature verification reuses `lin-community/jwt` 0.2.0.
+- **OIDC ID Token Validation**: `VerifyOidcIdToken` enforces exact `iss`, `aud` contains `clientId`, `azp == clientId` for multi-audience tokens (and whenever present), required `sub`/`exp`/`iat`, `exp`/`nbf`/`iat` clock-skew checks, constant-time `nonce`, and zero-copy `at_hash` (SHA-256/384/512; EdDSA uses SHA-512) when present. Signature verification reuses `lin-community/jwt >=0.4.0`.
 - **Concurrency-Safe `JwksCache`**: A `Channel[Bool]` semaphore protects cached JWKS, TTL expiry, and unknown-`kid` refresh. Refresh attempts are rate-limited by `minRefreshIntervalSec = 30`, preventing JWKS endpoint stampedes.
-- **Thin HTTPS Client**: `OAuthClient` uses `lin-community/tls` 0.2.0 `tls.HttpsRequestWithLimits` with certificate + hostname verification, redirects rejected on token/discovery/JWKS endpoints, and a hard 256 KiB response body cap.
+- **Thin HTTPS Client**: `OAuthClient` uses `lin-community/tls >=0.5.0` `tls.HttpsRequestWithLimits` with certificate + hostname verification, redirects rejected on token/discovery/JWKS endpoints, and a hard 256 KiB response body cap. In `0.2.2`, deprecated `std` APIs were migrated, duplicate URL parsing was removed, token form encoding uses a direct sorted builder, and OIDC claim checks use single lookups.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/oauth2" = "0.1.0"
+"lin-community/oauth2" = "0.2.2"
 ```
 
-Requires Lin `>=0.20.0`. Dependencies: `lin-community/jwt >=0.2.0`, `lin-community/url >=0.1.5`, `lin-community/tls >=0.2.0`.
+Requires Lin `>=0.22.0`. Dependencies: `lin-community/jwt >=0.4.0`, `lin-community/url >=0.2.0`, `lin-community/tls >=0.5.0`.
 
 ## Usage
 
@@ -76,7 +78,7 @@ pub fun ExchangeAndVerifyExample(code: String, verifier: String, idToken: String
 
 ## Performance Baselines
 
-Measured on 2026-12-23 with isolated official **Lin 0.20.2** (`aarch64-macos`), `lin bench . --samples 5 --time 200ms` (real medians, no validation bypassed):
+Historical baseline measured on 2026-12-23 with isolated official **Lin 0.20.2** (`aarch64-macos`), `lin bench . --samples 5 --time 200ms` (real medians, no validation bypassed; prior to `0.2.2` optimizations):
 
 | Benchmark | Median | Allocs/op | Notes |
 | :--- | ---: | ---: | :--- |
@@ -89,7 +91,6 @@ Measured on 2026-12-23 with isolated official **Lin 0.20.2** (`aarch64-macos`), 
 
 ## Known Limitations
 
-- **Post-Swap Registry Availability**: This package declares `lin-community/jwt >=0.2.0`. Until `jwt 0.2.0` is published to the public package index, `lin fetch` for `oauth2` cannot resolve `jwt@0.2.0` (local development used a temporary path dependency that is not committed).
 - **Transport Scope**: `OAuthClient` implements `client_secret_post` form credentials only (no `client_secret_basic`, mTLS, private_key_jwt/client assertions, DPoP, PAR, or JAR). No userinfo/logout execution helpers are provided.
 - **Redirect Handling**: All HTTP 3xx responses on token, discovery, and JWKS endpoints are rejected; there is no redirect-following option.
 - **JWKS Cache Persistence**: `JwksCache` is in-memory only; there is no disk persistence or background refresh. Cache refresh is synchronous under the semaphore.
