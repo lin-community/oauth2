@@ -2,50 +2,31 @@
 version = 1
 
 [[package]]
-name = "crypto"
-git = "https://github.com/lin-community/crypto.git"
-requested = "version:>=0.3.0"
-rev = "3aaae11504e811506b6e16b33d587a4a787a120d"
-pkg = "lin-community/crypto"
-version = "0.3.0"
-registry = "https://linlang-dev.github.io/packages"
-deps = ["hmac"]
-
-[[package]]
-name = "hmac"
-git = "https://github.com/lin-community/hmac.git"
-requested = "version:>=0.2.0"
-rev = "5241bb0c56fb91bc66fc7d2d444190ab7da24fdc"
-pkg = "lin-community/hmac"
-version = "0.2.0"
-registry = "https://linlang-dev.github.io/packages"
-
-[[package]]
 name = "jwt"
 git = "https://github.com/lin-community/jwt.git"
 requested = "version:>=0.4.0"
-rev = "7cd84b6f0b18673050a97e7bb642ed2cabbb62df"
+rev = "b0944bd9f84e198957404a5cb3f9b896f3a49265"
 pkg = "lin-community/jwt"
-version = "0.4.0"
+version = "0.4.3"
 registry = "https://linlang-dev.github.io/packages"
-deps = ["crypto", "hmac", "tls"]
+deps = ["tls"]
 
 [[package]]
 name = "pqc"
 git = "https://github.com/lin-community/pqc.git"
 requested = "version:>=0.2.0"
-rev = "a37f8abeb17341ad39db0b96769cf76d15e59db3"
+rev = "7ad1b2a838d594cedea23315a9287a87c4056cef"
 pkg = "lin-community/pqc"
-version = "0.2.0"
+version = "0.2.4"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "tls"
 git = "https://github.com/lin-community/tls.git"
 requested = "version:>=0.5.0"
-rev = "c0a974dad215aa685d5df1d3dcb84e4dc759ffcc"
+rev = "d95d4c82ecd72e8fb2165f38a26d5dcf4c760b31"
 pkg = "lin-community/tls"
-version = "0.5.0"
+version = "0.5.2"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["pqc"]
 
@@ -53,7 +34,7 @@ deps = ["pqc"]
 name = "url"
 git = "https://github.com/lin-community/url.git"
 requested = "version:>=0.2.0"
-rev = "9f918ecf22f204428eea828b0cc914df23879339"
+rev = "71a0fc34c0e9fbdbcdb2a133c374c3c264b6a48e"
 pkg = "lin-community/url"
-version = "0.2.0"
+version = "0.2.3"
 registry = "https://linlang-dev.github.io/packages"
