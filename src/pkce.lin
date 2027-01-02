@@ -134,6 +134,7 @@ pub fun VerifyPkceS256(verifier: String, expectedChallenge: String, method: Stri
 	.Ok(.())
 }
 
+@Inline
 fun PkceFromSlice32(raw: Slice[U8]) -> PkcePair ! OAuthError {
 	if raw.Len() != 32 {
 		return .Err(OAuthError.New(.InvalidConfig, "oauth2: PKCE entropy must be exactly 32 bytes"))
@@ -145,6 +146,7 @@ fun PkceFromSlice32(raw: Slice[U8]) -> PkcePair ! OAuthError {
 	.Ok(PkcePair{ verifier: verifier; challenge: challenge; method: "S256" })
 }
 
+@Inline
 fun FillOsRandom32(var raw: Array[U8, 32]) -> Unit ! OAuthError {
 	var i: I64 = 0
 	for i < 4 {

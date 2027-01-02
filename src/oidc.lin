@@ -1,9 +1,9 @@
-//! OIDC Core 1.0 ID Token claim validation, `at_hash` verification, and
-//! concurrency-safe `JwksCache` with TTL + anti-stampede refresh cooldown.
+//! OIDC Core 1.0 ID Token claim validation and `at_hash` verification.
 
 import jwt
 import std.crypto
 import std.encoding
+import std.json
 
 fun MapJwtVerifyError(err: jwt.JwtError) -> OAuthError {
 	let message = err.message
@@ -57,6 +57,70 @@ pub fun ComputeAtHash(alg: jwt.JwsAlg, accessToken: String) -> String {
 	}
 }
 
+@Inline
+fun ValidateOidcAzpAndNonce(
+	extra: Map[String, json.Value],
+	extraLen: I64,
+	audLen: I64,
+	clientId: String,
+	var azpOut: String,
+	var nonceOut: String,
+	var matchedOut: I64,
+) -> Unit ! OAuthError {
+	if extraLen == 0 {
+		if audLen > 1 {
+			return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token with multiple audiences requires 'azp'"))
+		}
+		return .Ok(.())
+	}
+
+	if let .Some(azpVal) = extra.Get("azp") {
+		matchedOut += 1
+		match azpVal {
+			.Str(s) => {
+				if s != clientId {
+					return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' does not match clientId"))
+				}
+				azpOut = s
+			}
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' claim must be a string"))
+		}
+	} else if audLen > 1 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token with multiple audiences requires 'azp'"))
+	}
+
+	if let .Some(nonceVal) = extra.Get("nonce") {
+		matchedOut += 1
+		match nonceVal {
+			.Str(s) => {
+				nonceOut = s
+			}
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'nonce' claim must be a string"))
+		}
+	}
+	.Ok(.())
+}
+
+@Inline
+fun ValidateOidcAtHash(extra: Map[String, json.Value], alg: jwt.JwsAlg, accessToken: String) -> String ! OAuthError {
+	let atHashVal = match extra.Get("at_hash") {
+		.Some(v) => v
+		.None => return .Ok("")
+	}
+	let atHash = match atHashVal {
+		.Str(s) => s
+		_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'at_hash' claim must be a string"))
+	}
+	if accessToken.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token has 'at_hash' but accessToken was not provided"))
+	}
+	let expected = ComputeAtHash(alg, accessToken)
+	if !ConstantTimeEqual(atHash, expected) {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'at_hash' mismatch"))
+	}
+	.Ok(atHash)
+}
+
 /// Validates OIDC Core 1.0 ID token claims on an already signature-verified token.
 ///
 /// Enforces: exact `iss`, `aud` contains `clientId`, `azp == clientId` when `aud`
@@ -94,10 +158,14 @@ pub fun ValidateOidcClaims(
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token missing 'aud' claim"))
 	}
 	let audLen = claims.aud.Len()
-	let hasClientAud = if audLen == 1 {
-		claims.aud[0] == opts.clientId
-	} else {
-		claims.HasAudience(opts.clientId)
+	var hasClientAud = false
+	var ai: I64 = 0
+	for ai < audLen {
+		if claims.aud[ai] == opts.clientId {
+			hasClientAud = true
+			break
+		}
+		ai += 1
 	}
 	if !hasClientAud {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token audience does not include clientId"))
@@ -105,35 +173,9 @@ pub fun ValidateOidcClaims(
 
 	var azp = ""
 	var nonce = ""
-	var atHash = ""
-	let hasExtra = claims.extra.Len() > 0
-
-	if hasExtra {
-		if let .Some(azpVal) = claims.extra.Get("azp") {
-			match azpVal {
-				.Str(s) => {
-					if s != opts.clientId {
-						return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' does not match clientId"))
-					}
-					azp = s
-				}
-				_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'azp' claim must be a string"))
-			}
-		} else if audLen > 1 {
-			return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token with multiple audiences requires 'azp'"))
-		}
-
-		if let .Some(nonceVal) = claims.extra.Get("nonce") {
-			match nonceVal {
-				.Str(s) => {
-					nonce = s
-				}
-				_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'nonce' claim must be a string"))
-			}
-		}
-	} else if audLen > 1 {
-		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token with multiple audiences requires 'azp'"))
-	}
+	var matchedExtra: I64 = 0
+	let extraLen = claims.extra.Len()
+	try ValidateOidcAzpAndNonce(claims.extra, extraLen, audLen, opts.clientId, var azp, var nonce, var matchedExtra)
 
 	if opts.nonce.Len() > 0 {
 		try VerifyNonce(opts.nonce, nonce)
@@ -154,31 +196,17 @@ pub fun ValidateOidcClaims(
 	if claims.exp <= I64_MAX_VAL - skew && now >= claims.exp + skew {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token has expired (exp)"))
 	}
-	if decoded.hasNbf {
-		if now <= I64_MAX_VAL - skew && now + skew < claims.nbf {
-			return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token is not valid yet (nbf)"))
-		}
+	if decoded.hasNbf && now <= I64_MAX_VAL - skew && now + skew < claims.nbf {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token is not valid yet (nbf)"))
 	}
 	if now <= I64_MAX_VAL - skew && claims.iat > now + skew {
 		return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'iat' is in the future"))
 	}
 
-	if hasExtra {
-		if let .Some(atHashVal) = claims.extra.Get("at_hash") {
-			match atHashVal {
-				.Str(s) => {
-					atHash = s
-				}
-				_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'at_hash' claim must be a string"))
-			}
-			if opts.accessToken.Len() == 0 {
-				return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token has 'at_hash' but accessToken was not provided"))
-			}
-			let expected = ComputeAtHash(decoded.header.alg, opts.accessToken)
-			if !ConstantTimeEqual(atHash, expected) {
-				return .Err(OAuthError.New(.InvalidToken, "oauth2: ID token 'at_hash' mismatch"))
-			}
-		}
+	let atHash = if extraLen > matchedExtra {
+		try ValidateOidcAtHash(claims.extra, decoded.header.alg, opts.accessToken)
+	} else {
+		""
 	}
 
 	.Ok(OidcClaims{
@@ -241,306 +269,6 @@ pub fun VerifyOidcIdToken(
 		.Err(e) => return .Err(MapJwtVerifyError(e))
 	}
 	ValidateOidcClaims(decoded, oidcOpts, now)
-}
-
-/// Options controlling `JwksCache` TTL and anti-stampede refresh cooldown.
-pub struct JwksCacheOptions {
-	pub ttlSec: I64 = 300
-	pub minRefreshIntervalSec: I64 = 30
-}
-
-def JwksCacheOptions {
-	/// Returns default cache options (`ttlSec = 300`, `minRefreshIntervalSec = 30`).
-	pub fun Default() -> JwksCacheOptions {
-		JwksCacheOptions{}
-	}
-
-	/// Creates cache options with explicit `ttlSec` and `minRefreshIntervalSec`.
-	pub fun New(ttlSec: I64, minRefreshIntervalSec: I64) -> JwksCacheOptions {
-		JwksCacheOptions{ ttlSec: ttlSec; minRefreshIntervalSec: minRefreshIntervalSec }
-	}
-}
-
-@When(BuildTarget.HAS_THREADS)
-struct JwksLock {
-	sem: Channel[Bool]
-}
-
-@When(BuildTarget.HAS_THREADS)
-fun NewJwksLock() -> JwksLock {
-	let sem = Channel[Bool].New(1)
-	_ = sem.TrySend(true)
-	JwksLock{ sem: sem }
-}
-
-@When(BuildTarget.HAS_THREADS)
-@Inline
-fun AcquireJwksLock(lock: JwksLock) {
-	_ = <-lock.sem
-}
-
-@When(BuildTarget.HAS_THREADS)
-@Inline
-fun ReleaseJwksLock(lock: JwksLock) {
-	_ = lock.sem.TrySend(true)
-}
-
-@When(!BuildTarget.HAS_THREADS)
-struct JwksLock {
-	dummy: Bool
-}
-
-@When(!BuildTarget.HAS_THREADS)
-fun NewJwksLock() -> JwksLock {
-	JwksLock{ dummy: false }
-}
-
-@When(!BuildTarget.HAS_THREADS)
-@Inline
-fun AcquireJwksLock(lock: JwksLock) {
-	_ = lock.dummy
-}
-
-@When(!BuildTarget.HAS_THREADS)
-@Inline
-fun ReleaseJwksLock(lock: JwksLock) {
-	_ = lock.dummy
-}
-
-struct JwksCacheState {
-	lock: JwksLock
-	jwks: jwt.JwkSet
-	kidIndex: Map[String, I64]
-	fetchedAtUnixSec: I64
-	lastRefreshAttemptUnixSec: I64
-	refreshCount: I64
-	opts: JwksCacheOptions
-}
-
-fun BuildKidIndex(jwks: jwt.JwkSet) -> Map[String, I64] {
-	let idx = Map[String, I64].New()
-	let n = jwks.keys.Len()
-	if n > 4 {
-		var i: I64 = 0
-		for i < n {
-			let kid = jwks.keys[i].kid
-			if kid.Len() > 0 && !idx.Has(kid) {
-				idx.Set(kid, i)
-			}
-			i += 1
-		}
-	}
-	idx
-}
-
-@Inline
-fun FindKidInState(state: ^JwksCacheState, kid: String) -> ?jwt.Jwk {
-	let keys = (*state).jwks.keys
-	let n = keys.Len()
-	if n <= 4 {
-		var i: I64 = 0
-		for i < n {
-			if keys[i].kid == kid {
-				return .Some(keys[i])
-			}
-			i += 1
-		}
-		return .None
-	}
-	match (*state).kidIndex.Get(kid) {
-		.Some(pos) => .Some(keys[pos])
-		.None => .None
-	}
-}
-
-/// Concurrency-safe JWKS cache protected by a `Channel[Bool]` semaphore on threaded targets
-/// (and a zero-cost lock on single-threaded targets such as `wasm32-wasi`).
-///
-/// - Refreshes when the cached set is older than `ttlSec` or when an unknown `kid`
-///   is requested.
-/// - Every refresh attempt is rate-limited by `minRefreshIntervalSec` (default 30s),
-///   so an unknown-`kid` flood cannot stampede the JWKS endpoint.
-pub struct JwksCache {
-	state: ^JwksCacheState
-}
-
-fun NormalizeJwksCacheOptions(opts: JwksCacheOptions) -> JwksCacheOptions {
-	var out = opts
-	if out.ttlSec <= 0 {
-		out.ttlSec = 300
-	}
-	if out.minRefreshIntervalSec < 0 {
-		out.minRefreshIntervalSec = 0
-	}
-	out
-}
-
-fun NewJwksCacheState(initial: jwt.JwkSet, opts: JwksCacheOptions, fetchedAtUnixSec: I64) -> ^JwksCacheState {
-	let normalized = NormalizeJwksCacheOptions(opts)
-	box JwksCacheState{
-		lock: NewJwksLock()
-		jwks: initial
-		kidIndex: BuildKidIndex(initial)
-		fetchedAtUnixSec: fetchedAtUnixSec
-		lastRefreshAttemptUnixSec: -1
-		refreshCount: 0
-		opts: normalized
-	}
-}
-
-@Inline
-fun LockJwksCache(state: ^JwksCacheState) {
-	AcquireJwksLock((*state).lock)
-}
-
-@Inline
-fun UnlockJwksCache(state: ^JwksCacheState) {
-	ReleaseJwksLock((*state).lock)
-}
-
-def JwksCache {
-	/// Creates a cache seeded with `initial` using default options and the current wall clock.
-	pub fun New(initial: jwt.JwkSet) -> JwksCache {
-		JwksCache{
-			state: NewJwksCacheState(initial, JwksCacheOptions.Default(), jwt.NowUnixSec())
-		}
-	}
-
-	/// Creates a cache seeded with `initial` and custom options at the current wall clock.
-	pub fun WithOptions(initial: jwt.JwkSet, opts: JwksCacheOptions) -> JwksCache {
-		JwksCache{ state: NewJwksCacheState(initial, opts, jwt.NowUnixSec()) }
-	}
-
-	/// Creates a cache with deterministic injected `nowUnixSec` as the initial fetch timestamp.
-	pub fun NewAt(initial: jwt.JwkSet, opts: JwksCacheOptions, nowUnixSec: I64) -> JwksCache {
-		JwksCache{ state: NewJwksCacheState(initial, opts, nowUnixSec) }
-	}
-
-	/// Returns a snapshot of the currently cached JWKS.
-	pub fun Current(self) -> jwt.JwkSet {
-		let state = self.state
-		LockJwksCache(state)
-		let jwks = (*state).jwks
-		UnlockJwksCache(state)
-		jwks
-	}
-
-	/// Returns the number of refresh fetch attempts performed so far.
-	pub fun RefreshCount(self) -> I64 {
-		let state = self.state
-		LockJwksCache(state)
-		let count = (*state).refreshCount
-		UnlockJwksCache(state)
-		count
-	}
-
-	/// Returns the last refresh attempt timestamp, or `-1` if none.
-	pub fun LastRefreshAttemptUnixSec(self) -> I64 {
-		let state = self.state
-		LockJwksCache(state)
-		let ts = (*state).lastRefreshAttemptUnixSec
-		UnlockJwksCache(state)
-		ts
-	}
-
-	/// Finds a key by `kid`, refreshing via `fetcher` when TTL expired or the kid is
-	/// unknown, subject to the `minRefreshIntervalSec` cooldown.
-	pub fun FindOrRefresh(
-		self,
-		kid: String,
-		nowUnixSec: I64,
-		fetcher: () -> jwt.JwkSet ! OAuthError,
-	) -> jwt.Jwk ! OAuthError {
-		if kid.Len() == 0 {
-			return .Err(OAuthError.New(.InvalidToken, "oauth2: empty kid cannot be looked up in JWKS cache"))
-		}
-		let state = self.state
-		let now = if nowUnixSec < 0 {
-			jwt.NowUnixSec()
-		} else {
-			nowUnixSec
-		}
-		LockJwksCache(state)
-		let fetchedAt = (*state).fetchedAtUnixSec
-		let opts = (*state).opts
-		let ttlExpired = fetchedAt < 0 || now - fetchedAt >= opts.ttlSec
-		var found = FindKidInState(state, kid)
-
-		// Fast hit path: within TTL and key present.
-		if !ttlExpired {
-			if let .Some(k) = found {
-				UnlockJwksCache(state)
-				return .Ok(k)
-			}
-		}
-
-		let lastAttempt = (*state).lastRefreshAttemptUnixSec
-		let cooldownOk = lastAttempt < 0 || now - lastAttempt >= opts.minRefreshIntervalSec
-		if cooldownOk && (ttlExpired || found == .None) {
-			(*state).lastRefreshAttemptUnixSec = now
-			(*state).refreshCount = (*state).refreshCount + 1
-			match fetcher() {
-				.Ok(fresh) => {
-					(*state).jwks = fresh
-					(*state).kidIndex = BuildKidIndex(fresh)
-					(*state).fetchedAtUnixSec = now
-					found = FindKidInState(state, kid)
-				}
-				.Err(e) => {
-					UnlockJwksCache(state)
-					return .Err(e)
-				}
-			}
-		}
-		UnlockJwksCache(state)
-		match found {
-			.Some(k) => .Ok(k)
-			.None => .Err(OAuthError.New(.InvalidToken, "oauth2: unknown kid '${kid}' not found in JWKS"))
-		}
-	}
-
-	/// Alias for `FindOrRefresh`.
-	pub fun Lookup(self, kid: String, nowUnixSec: I64, fetcher: () -> jwt.JwkSet ! OAuthError) -> jwt.Jwk ! OAuthError {
-		self.FindOrRefresh(kid, nowUnixSec, fetcher)
-	}
-
-	/// Verifies a JWS token using a key from the cache, refreshing on unknown `kid`.
-	pub fun VerifyToken(
-		self,
-		token: String,
-		allowedAlgs: List[jwt.JwsAlg],
-		opts: jwt.JwsVerifyOptions,
-		nowUnixSec: I64,
-		fetcher: () -> jwt.JwkSet ! OAuthError,
-	) -> jwt.JwsDecodedToken ! OAuthError {
-		if allowedAlgs.Len() == 0 {
-			return .Err(OAuthError.New(.InvalidConfig, "oauth2: allowedAlgs must not be empty"))
-		}
-		if opts.maxTokenBytes <= 0 {
-			return .Err(OAuthError.New(.InvalidConfig, "oauth2: maxTokenBytes must be positive"))
-		}
-		let header = match jwt.DecodeJwsHeaderWithLimits(token, opts.maxTokenBytes) {
-			.Ok(h) => h
-			.Err(e) => return .Err(MapJwtVerifyError(e))
-		}
-		if !JwsAlgInListOidc(header.alg, allowedAlgs) {
-			return .Err(OAuthError.New(.SecurityViolation, "oauth2: token algorithm '${header.alg.ToString()}' is not allowed"))
-		}
-		if header.kid.Len() == 0 {
-			return .Err(OAuthError.New(.InvalidToken, "oauth2: token header is missing required 'kid'"))
-		}
-		let jwk = try self.FindOrRefresh(header.kid, nowUnixSec, fetcher)
-		if jwk.alg.Len() > 0 && jwk.alg != header.alg.ToString() {
-			return .Err(OAuthError.New(
-				.SecurityViolation,
-				"oauth2: JWK alg '${jwk.alg}' conflicts with token alg '${header.alg.ToString()}'",
-			))
-		}
-		match jwt.VerifyWithKey(token, jwk.key, allowedAlgs, opts) {
-			.Ok(d) => .Ok(d)
-			.Err(e) => .Err(MapJwtVerifyError(e))
-		}
-	}
 }
 
 /// Verifies an OIDC ID token using `cache` for JWKS lookup/rotation and validates all claims.

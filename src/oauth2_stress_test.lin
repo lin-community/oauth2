@@ -187,7 +187,127 @@ fun TestStressJwksCacheConcurrentLookupAndRotation(t: ^testing.Test) {
 	t.Assert(cache.RefreshCount() <= 2, "JWKS refresh count must be rate-limited to <= 2")
 }
 
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-063 (sequential batch avoids second-spawn --race false positive).
+struct BatchVerifyCounts {
+	edValid: I64
+	edRejected: I64
+	rsaValid: I64
+	rsaRejected: I64
+}
+
+fun VerifyBatchSlice(
+	start: I64,
+	step: I64,
+	jwks: jwt.JwkSet,
+	edToken: String,
+	edBad: String,
+	edOpts: OidcVerifyOptions,
+	rsaBad: String,
+	rsaOpts: OidcVerifyOptions,
+) -> BatchVerifyCounts {
+	var edValid: I64 = 0
+	var edRejected: I64 = 0
+	var i = start
+	for i < 500 {
+		let tamper = i % 5 == 0
+		let tok = if tamper { edBad } else { edToken }
+		match VerifyOidcIdToken(tok, jwks, edOpts, 1950000000) {
+			.Ok(c) => {
+				if !tamper && c.sub == "ed-batch-user" {
+					edValid += 1
+				}
+			}
+			.Err(_) => {
+				if tamper {
+					edRejected += 1
+				}
+			}
+		}
+		i += step
+	}
+
+	var rsaValid: I64 = 0
+	var rsaRejected: I64 = 0
+	var j = start
+	for j < 100 {
+		let tamper = j % 5 == 0
+		let tok = if tamper {
+			rsaBad
+		} else {
+			STRESS_RSA_TOKEN_RS256
+		}
+		match VerifyOidcIdToken(tok, jwks, rsaOpts, 1950000000) {
+			.Ok(c) => {
+				if !tamper && c.sub == "rsa-user-1" {
+					rsaValid += 1
+				}
+			}
+			.Err(_) => {
+				if tamper {
+					rsaRejected += 1
+				}
+			}
+		}
+		j += step
+	}
+	BatchVerifyCounts{
+		edValid: edValid
+		edRejected: edRejected
+		rsaValid: rsaValid
+		rsaRejected: rsaRejected
+	}
+}
+
+@When(BuildTarget.HAS_THREADS)
+fun RunStressVerifyBatch(
+	jwks: jwt.JwkSet,
+	edToken: String,
+	edBad: String,
+	edOpts: OidcVerifyOptions,
+	rsaBad: String,
+	rsaOpts: OidcVerifyOptions,
+) -> BatchVerifyCounts {
+	let workers: I64 = 8
+	let tasks: List[Task[BatchVerifyCounts]] = []
+	var w: I64 = 0
+	for w < workers {
+		let start = w
+		let js = jwks
+		let et = edToken
+		let eb = edBad
+		let eo = edOpts
+		let rb = rsaBad
+		let ro = rsaOpts
+		tasks.Push(spawn { VerifyBatchSlice(start, workers, js, et, eb, eo, rb, ro) })
+		w += 1
+	}
+	var total = BatchVerifyCounts{
+		edValid: 0
+		edRejected: 0
+		rsaValid: 0
+		rsaRejected: 0
+	}
+	for task in tasks {
+		let part = task.Join()
+		total.edValid += part.edValid
+		total.edRejected += part.edRejected
+		total.rsaValid += part.rsaValid
+		total.rsaRejected += part.rsaRejected
+	}
+	total
+}
+
+@When(!BuildTarget.HAS_THREADS)
+fun RunStressVerifyBatch(
+	jwks: jwt.JwkSet,
+	edToken: String,
+	edBad: String,
+	edOpts: OidcVerifyOptions,
+	rsaBad: String,
+	rsaOpts: OidcVerifyOptions,
+) -> BatchVerifyCounts {
+	VerifyBatchSlice(0, 1, jwks, edToken, edBad, edOpts, rsaBad, rsaOpts)
+}
+
 @Test
 fun TestStressJwtEdDsaAndRs256VerifyBatch(t: ^testing.Test) {
 	let seed1 = StressHex(t, STRESS_ED_SEED1_HEX)
@@ -235,55 +355,9 @@ fun TestStressJwtEdDsaAndRs256VerifyBatch(t: ^testing.Test) {
 	}
 	let rsaBad = StressFlipSig(STRESS_RSA_TOKEN_RS256, 3)
 
-	// 500 EdDSA verifications: 400 valid + 100 tampered.
-	var edValid: I64 = 0
-	var edRejected: I64 = 0
-	var i: I64 = 0
-	for i < 500 {
-		let tamper = i % 5 == 0
-		let tok = if tamper { edBad } else { edToken }
-		match VerifyOidcIdToken(tok, jwks, edOpts, 1950000000) {
-			.Ok(c) => {
-				if !tamper && c.sub == "ed-batch-user" {
-					edValid += 1
-				}
-			}
-			.Err(_) => {
-				if tamper {
-					edRejected += 1
-				}
-			}
-		}
-		i += 1
-	}
-	t.Equal(edValid, 400)
-	t.Equal(edRejected, 100)
-
-	// 100 RS256 verifications: 80 valid + 20 tampered.
-	var rsaValid: I64 = 0
-	var rsaRejected: I64 = 0
-	var j: I64 = 0
-	for j < 100 {
-		let tamper = j % 5 == 0
-		let tok = if tamper {
-			rsaBad
-		} else {
-			STRESS_RSA_TOKEN_RS256
-		}
-		match VerifyOidcIdToken(tok, jwks, rsaOpts, 1950000000) {
-			.Ok(c) => {
-				if !tamper && c.sub == "rsa-user-1" {
-					rsaValid += 1
-				}
-			}
-			.Err(_) => {
-				if tamper {
-					rsaRejected += 1
-				}
-			}
-		}
-		j += 1
-	}
-	t.Equal(rsaValid, 80)
-	t.Equal(rsaRejected, 20)
+	let counts = RunStressVerifyBatch(jwks, edToken, edBad, edOpts, rsaBad, rsaOpts)
+	t.Equal(counts.edValid, 400)
+	t.Equal(counts.edRejected, 100)
+	t.Equal(counts.rsaValid, 80)
+	t.Equal(counts.rsaRejected, 20)
 }

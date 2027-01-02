@@ -1,0 +1,189 @@
+//! Strict RFC 8259 JSON object extraction helpers shared by token and discovery parsers.
+
+import std.json
+
+const JSON_MAX_DEPTH: I64 = 32
+
+fun ParseJsonObjectStrict(body: String, kind: OAuthErrorKind, what: String) -> Map[String, json.Value] ! OAuthError {
+	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
+	let root = match json.ParseWith(body, opts) {
+		.Ok(v) => v
+		.Err(e) => return .Err(OAuthError.New(kind, "oauth2: invalid ${what} JSON: " + e.ToString()))
+	}
+	match root {
+		.Obj(entries) => .Ok(entries)
+		_ => .Err(OAuthError.New(kind, "oauth2: ${what} JSON must be an object"))
+	}
+}
+
+fun RequireJsonString(
+	entries: Map[String, json.Value],
+	key: String,
+	kind: OAuthErrorKind,
+	what: String,
+) -> String ! OAuthError {
+	match entries.Get(key) {
+		.None => .Err(OAuthError.New(kind, "oauth2: ${what} missing '${key}'"))
+		.Some(v) => match v {
+			.Str(s) => .Ok(s)
+			_ => .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' must be a string"))
+		}
+	}
+}
+
+fun OptionalJsonString(
+	entries: Map[String, json.Value],
+	key: String,
+	kind: OAuthErrorKind,
+	what: String,
+) -> String ! OAuthError {
+	match entries.Get(key) {
+		.None => .Ok("")
+		.Some(v) => match v {
+			.Str(s) => .Ok(s)
+			_ => .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' must be a string"))
+		}
+	}
+}
+
+// Byte classes for plain JSON string scanning:
+// 0 = safe printable non-space ASCII, 1 = space (0x20), 2 = quote '"',
+// 3 = escape '\' or control (< 0x20), 4 = non-ASCII (> 0x7F), 5 = DEL (0x7F).
+const JSON_STR_CLASS: Array[U8, 256] = [
+	3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8,
+	3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 1u8, 0u8, 2u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 5u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+	4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+]
+
+fun ExtractJsonStrOrEmpty(entries: Map[String, json.Value], key: String) -> String {
+	match entries.Get(key) {
+		.Some(v) => match v {
+			.Str(s) => s
+			_ => ""
+		}
+		.None => ""
+	}
+}
+
+@NoGC
+@Inline
+fun SkipJsonWs(bytes: Slice[U8], n: I64, var pos: I64) {
+	if pos < n && bytes[pos] > b' ' {
+		return
+	}
+	for pos < n {
+		let b = bytes[pos]
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+			pos += 1
+		} else {
+			return
+		}
+	}
+}
+
+/// Scans a plain (unescaped, no `< 0x20` control chars) JSON string at `bytes[pos] == '"'`,
+/// tracking `flags` (`1` = contains space or byte `>= 0x7F`, `2` = contains DEL `0x7F`).
+/// Returns `endIdx` (index of closing `"`) and advances `pos` past `"`, or returns `-1` to request fallback.
+@NoGC
+@Inline
+fun ScanPlainJsonStrFlags(bytes: Slice[U8], n: I64, var pos: I64, var flags: U32) -> I64 {
+	if pos >= n || bytes[pos] != b'"' {
+		return -1
+	}
+	var f: U32 = 0u32
+	var i = pos + 1
+	for i < n {
+		let cls = JSON_STR_CLASS[bytes[i] as I64]
+		if cls != 0u8 {
+			if cls == 2u8 {
+				pos = i + 1
+				flags = f
+				return i
+			}
+			if cls == 3u8 {
+				return -1
+			}
+			f = f | 1u32
+			if cls == 5u8 {
+				f = f | 2u32
+			}
+		}
+		i += 1
+	}
+	-1
+}
+
+/// Scans a strict non-negative RFC 8259 integer at `bytes[pos]`.
+/// Returns `-1` to fall back to the full JSON parser on negative, fractional, exponent, or overflow.
+@NoGC
+@Inline
+fun ScanNonNegJsonInt(bytes: Slice[U8], n: I64, var pos: I64) -> I64 {
+	if pos >= n {
+		return -1
+	}
+	let d0 = bytes[pos]
+	if d0 < b'0' || d0 > b'9' {
+		return -1
+	}
+	if d0 == b'0' {
+		pos += 1
+		if pos < n {
+			let nxt = bytes[pos]
+			if (nxt >= b'0' && nxt <= b'9') || nxt == b'.' || nxt == b'e' || nxt == b'E' {
+				return -1
+			}
+		}
+		return 0
+	}
+	var val: I64 = 0
+	for pos < n {
+		let d = bytes[pos]
+		if d < b'0' || d > b'9' {
+			break
+		}
+		let digit = (d - b'0') as I64
+		if val > (I64_MAX_VAL - digit) / 10 {
+			return -1
+		}
+		val = val * 10 + digit
+		pos += 1
+	}
+	if pos < n && (bytes[pos] == b'.' || bytes[pos] == b'e' || bytes[pos] == b'E') {
+		return -1
+	}
+	val
+}
+
+fun OptionalStringArray(
+	entries: Map[String, json.Value],
+	key: String,
+	kind: OAuthErrorKind,
+	what: String,
+) -> List[String] ! OAuthError {
+	let items = match entries.Get(key) {
+		.None => return .Ok([])
+		.Some(v) => match v {
+			.Arr(a) => a
+			_ => return .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' must be an array of strings"))
+		}
+	}
+	let out: List[String] = List[String].WithCapacity(items.Len())
+	for item in items {
+		match item {
+			.Str(s) => out.Push(s)
+			_ => return .Err(OAuthError.New(kind, "oauth2: ${what} '${key}' array elements must be strings"))
+		}
+	}
+	.Ok(out)
+}

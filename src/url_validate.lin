@@ -1,0 +1,354 @@
+//! Pure Sans-IO HTTPS endpoint, redirect URI (RFC 6749 §3.1.2 & RFC 9700), and OAuth config validators.
+
+import url
+
+@NoGC
+@Inline
+fun IsPctDotAtSlice(bytes: Slice[U8], idx: I64, end: I64) -> Bool {
+	if idx + 3 > end {
+		return false
+	}
+	if bytes[idx] != b'%' || bytes[idx + 1] != b'2' {
+		return false
+	}
+	let c = bytes[idx + 2]
+	c == b'e' || c == b'E'
+}
+
+@NoGC
+fun IsDotSegmentSpan(bytes: Slice[U8], start: I64, end: I64) -> Bool {
+	if start >= end {
+		return false
+	}
+	// Matches ".", "..", "%2e", "%2E", ".%2e", "%2e.", "%2e%2e" (case-insensitive).
+	var pos = start
+	var dots: I64 = 0
+	for pos < end {
+		if bytes[pos] == b'.' {
+			dots += 1
+			pos += 1
+		} else if IsPctDotAtSlice(bytes, pos, end) {
+			dots += 1
+			pos += 3
+		} else {
+			return false
+		}
+		if dots > 2 {
+			return false
+		}
+	}
+	dots == 1 || dots == 2
+}
+
+@NoGC
+fun HasPathTraversalSpan(bytes: Slice[U8], from: I64, to: I64) -> Bool {
+	var start = from
+	var i = from
+	for i <= to {
+		if i == to || bytes[i] == b'/' {
+			if i > start && IsDotSegmentSpan(bytes, start, i) {
+				return true
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	false
+}
+
+@NoGC
+fun HasPathTraversalSegment(rawPath: String) -> Bool {
+	let bytes = rawPath.Bytes()
+	HasPathTraversalSpan(bytes, 0, bytes.Len())
+}
+
+@NoGC
+fun HasRawUrlPathTraversal(bytes: Slice[U8], schemeEnd: I64) -> Bool {
+	let n = bytes.Len()
+	var pathStart = schemeEnd
+	for pathStart < n && bytes[pathStart] != b'/' && bytes[pathStart] != b'?' {
+		pathStart += 1
+	}
+	if pathStart >= n || bytes[pathStart] != b'/' {
+		return false
+	}
+	var pathEnd = pathStart
+	for pathEnd < n && bytes[pathEnd] != b'?' {
+		pathEnd += 1
+	}
+	HasPathTraversalSpan(bytes, pathStart, pathEnd)
+}
+
+@NoGC
+fun IsLoopbackHost(host: String) -> Bool {
+	host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+@NoGC
+fun IsLoopbackHostSpanExact(bytes: Slice[U8], start: I64, end: I64) -> Bool {
+	if end - start != 9 {
+		return false
+	}
+	if bytes[start] == b'l' {
+		return bytes[start + 1] == b'o' && bytes[start + 2] == b'c' && bytes[start + 3] == b'a' &&
+			bytes[start + 4] == b'l' && bytes[start + 5] == b'h' && bytes[start + 6] == b'o' &&
+			bytes[start + 7] == b's' && bytes[start + 8] == b't'
+	}
+	if bytes[start] == b'1' {
+		return bytes[start + 1] == b'2' && bytes[start + 2] == b'7' && bytes[start + 3] == b'.' &&
+			bytes[start + 4] == b'0' && bytes[start + 5] == b'.' && bytes[start + 6] == b'0' &&
+			bytes[start + 7] == b'.' && bytes[start + 8] == b'1'
+	}
+	false
+}
+
+@NoGC
+@Inline
+fun IsAsciiHostByte(c: U8) -> Bool {
+	(c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' || c == b'.'
+}
+
+@NoGC
+fun ValidatePortSpanFast(bytes: Slice[U8], portStart: I64, authEnd: I64) -> Bool {
+	let portLen = authEnd - portStart
+	if portLen <= 0 || portLen > 5 {
+		return false
+	}
+	var portVal: I64 = 0
+	var p = portStart
+	for p < authEnd {
+		let d = bytes[p]
+		if d < b'0' || d > b'9' {
+			return false
+		}
+		portVal = portVal * 10 + (d - b'0') as I64
+		p += 1
+	}
+	portVal <= 65535
+}
+
+@NoGC
+fun MatchHttpSchemeFast(bytes: Slice[U8]) -> I64 {
+	let n = bytes.Len()
+	if n >= 8 && bytes[0] == b'h' && bytes[1] == b't' && bytes[2] == b't' &&
+			bytes[3] == b'p' && bytes[4] == b's' && bytes[5] == b':' && bytes[6] == b'/' &&
+			bytes[7] == b'/' {
+		return 8
+	}
+	if n >= 7 && bytes[0] == b'h' && bytes[1] == b't' && bytes[2] == b't' &&
+			bytes[3] == b'p' && bytes[4] == b':' && bytes[5] == b'/' && bytes[6] == b'/' {
+		return 7
+	}
+	0
+}
+
+/// Zero-alloc fast check for standard `https://host[:port]/...` or `http://localhost|127.0.0.1[:port]/...`.
+/// Returns: `1` = valid, `0` = fall back to full `url.Parse`, `-1` = invalid config, `-2` = security violation.
+@NoGC
+fun ClassifyHttpsUrlFast(bytes: Slice[U8], allowInsecureLoopback: Bool) -> I64 {
+	let n = bytes.Len()
+	if n == 0 {
+		return -1
+	}
+	let schemeEnd = MatchHttpSchemeFast(bytes)
+	if schemeEnd == 0 {
+		return 0
+	}
+	let isHttps = schemeEnd == 8
+
+	// Scan authority [schemeEnd .. authEnd) while rejecting control/NUL, '#', '\', and '@'.
+	var authEnd = schemeEnd
+	var colonPos: I64 = -1
+	for authEnd < n {
+		let b = bytes[authEnd]
+		if b == b'/' || b == b'?' {
+			break
+		}
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return -1
+		}
+		if b == b'#' || b == b'\\' || b == b'@' {
+			return -2
+		}
+		if b == b':' {
+			if colonPos >= 0 {
+				return 0
+			}
+			colonPos = authEnd
+		} else if !IsAsciiHostByte(b) {
+			return 0
+		}
+		authEnd += 1
+	}
+	let hostEnd = if colonPos >= 0 { colonPos } else { authEnd }
+	if hostEnd <= schemeEnd {
+		return -1
+	}
+	if colonPos >= 0 && !ValidatePortSpanFast(bytes, colonPos + 1, authEnd) {
+		return 0
+	}
+	// Scan remaining path/query for control/NUL, '#', '\', whitespace, or non-ASCII in one pass.
+	var r = authEnd
+	for r < n {
+		let c = bytes[r]
+		if c < 0x20u8 || c == 0x7Fu8 {
+			return -1
+		}
+		if c == b'#' || c == b'\\' {
+			return -2
+		}
+		if c == 0x20u8 || c > 0x7Fu8 {
+			return 0
+		}
+		r += 1
+	}
+	if isHttps {
+		return 1
+	}
+	if allowInsecureLoopback && IsLoopbackHostSpanExact(bytes, schemeEnd, hostEnd) {
+		return 1
+	}
+	-2
+}
+
+/// Validates that `rawUrl` is an absolute `https://` endpoint URL (with optional
+/// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs) and returns the parsed `url.Url`.
+fun ValidateHttpsUrlParsed(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> url.Url ! OAuthError {
+	if rawUrl.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must not be empty"))
+	}
+	if HasControlOrNul(rawUrl) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL contains control characters"))
+	}
+	if rawUrl.Contains("#") {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain a fragment"))
+	}
+	if rawUrl.Contains("\\") {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain backslashes"))
+	}
+	let parsed = match url.Parse(rawUrl) {
+		.Ok(u) => u
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid ${fieldName} URL: " + e.ToString()))
+	}
+	if parsed.hasUser || parsed.hasPassword {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain userinfo"))
+	}
+	if parsed.host.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${fieldName} URL must include a host"))
+	}
+	if parsed.fragment.Len() > 0 {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must not contain a fragment"))
+	}
+	if parsed.scheme == "https" {
+		return .Ok(parsed)
+	}
+	if parsed.scheme == "http" && allowInsecureLoopback && IsLoopbackHost(parsed.host) {
+		return .Ok(parsed)
+	}
+	.Err(OAuthError.New(.SecurityViolation, "oauth2: ${fieldName} URL must use https://"))
+}
+
+/// Validates that `rawUrl` is an absolute `https://` endpoint URL (with optional
+/// opt-in plaintext `http://localhost` / `http://127.0.0.1` loopback URLs).
+pub fun ValidateHttpsUrl(rawUrl: String, allowInsecureLoopback: Bool, fieldName: String) -> Unit ! OAuthError {
+	if ClassifyHttpsUrlFast(rawUrl.Bytes(), allowInsecureLoopback) == 1 {
+		return .Ok(.())
+	}
+	_ = try ValidateHttpsUrlParsed(rawUrl, allowInsecureLoopback, fieldName)
+	.Ok(.())
+}
+
+/// Validates an OAuth 2.0 `redirect_uri` per RFC 6749 §3.1.2 & RFC 9700:
+/// rejects control/CRLF/NUL bytes, `#` fragments (including empty `#`), backslashes,
+/// userinfo, dot-segment path traversal (`.` / `..` / `%2e%2e`), and non-HTTPS schemes
+/// (except opt-in loopback).
+pub fun ValidateRedirectUri(redirectUri: String, allowInsecureLoopback: Bool) -> Unit ! OAuthError {
+	let bytes = redirectUri.Bytes()
+	if ClassifyHttpsUrlFast(bytes, allowInsecureLoopback) == 1 {
+		let schemeEnd = if bytes[4] == b's' { 8 } else { 7 }
+		if HasRawUrlPathTraversal(bytes, schemeEnd) {
+			return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect URI must not contain path traversal segments"))
+		}
+		return .Ok(.())
+	}
+
+	let parsed = try ValidateHttpsUrlParsed(redirectUri, allowInsecureLoopback, "redirect URI")
+	if HasPathTraversalSegment(parsed.path) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect URI must not contain path traversal segments"))
+	}
+	let schemeEnd = MatchHttpSchemeFast(bytes)
+	if HasRawUrlPathTraversal(bytes, schemeEnd) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect URI must not contain path traversal segments"))
+	}
+	.Ok(.())
+}
+
+/// Enforces strict byte-for-byte exact `redirect_uri` matching (RFC 6749 §3.1.2.3 & RFC 9700 §4.1.1)
+/// to defeat open-redirect attacks via scheme, host, port, path, trailing slash, query, fragment,
+/// userinfo, traversal, or CRLF mismatches.
+pub fun VerifyRedirectUriExact(
+	registeredUri: String,
+	requestedUri: String,
+	allowInsecureLoopback: Bool,
+) -> Unit ! OAuthError {
+	try ValidateRedirectUri(registeredUri, allowInsecureLoopback)
+	try ValidateRedirectUri(requestedUri, allowInsecureLoopback)
+	if registeredUri != requestedUri {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirect_uri mismatch"))
+	}
+	.Ok(.())
+}
+
+/// Validates the OAuth client configuration (client id, endpoints, redirect URI, and scopes).
+pub fun ValidateOAuthConfig(cfg: OAuthConfig) -> Unit ! OAuthError {
+	if cfg.clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if HasControlOrNul(cfg.clientId) || HasControlOrNul(cfg.clientSecret) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: client credentials contain control characters"))
+	}
+	if cfg.tokenEndpoint.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: tokenEndpoint must not be empty"))
+	}
+	try ValidateHttpsUrl(cfg.tokenEndpoint, cfg.allowInsecureLoopback, "token endpoint")
+	if cfg.authorizationEndpoint.Len() > 0 {
+		try ValidateHttpsUrl(cfg.authorizationEndpoint, cfg.allowInsecureLoopback, "authorization endpoint")
+	}
+	if cfg.jwksUri.Len() > 0 {
+		try ValidateHttpsUrl(cfg.jwksUri, cfg.allowInsecureLoopback, "jwks_uri")
+	}
+	if cfg.issuer.Len() > 0 {
+		try ValidateHttpsUrl(cfg.issuer, cfg.allowInsecureLoopback, "issuer")
+	}
+	if cfg.redirectUri.Len() > 0 {
+		try ValidateRedirectUri(cfg.redirectUri, cfg.allowInsecureLoopback)
+	}
+	for s in cfg.scopes {
+		if !IsValidScopeToken(s) {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
+		}
+	}
+	.Ok(.())
+}
+
+fun ValidateAuthUrlConfigCommon(cfg: OAuthConfig) -> Unit ! OAuthError {
+	if cfg.clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if HasControlOrNul(cfg.clientId) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId contains control characters"))
+	}
+	if cfg.authorizationEndpoint.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: authorizationEndpoint must not be empty"))
+	}
+	if cfg.redirectUri.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: redirectUri must not be empty"))
+	}
+	try ValidateRedirectUri(cfg.redirectUri, cfg.allowInsecureLoopback)
+	for s in cfg.scopes {
+		if !IsValidScopeToken(s) {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope value"))
+		}
+	}
+	.Ok(.())
+}

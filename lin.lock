@@ -5,9 +5,9 @@ version = 1
 name = "jwt"
 git = "https://github.com/lin-community/jwt.git"
 requested = "version:>=0.4.0"
-rev = "1b8ab72c6c8fabc8160032e5f29e15ca9080932b"
+rev = "c66eb43480cc75b67de61e4dd37b914b3121c99e"
 pkg = "lin-community/jwt"
-version = "0.4.4"
+version = "0.4.5"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["tls"]
 
@@ -15,18 +15,18 @@ deps = ["tls"]
 name = "pqc"
 git = "https://github.com/lin-community/pqc.git"
 requested = "version:>=0.2.0"
-rev = "0110637cbefb8baa5005529a9624f7feb5946512"
+rev = "f911911a819c7fe4b0daafbfc1167fc91168328e"
 pkg = "lin-community/pqc"
-version = "0.2.5"
+version = "0.2.6"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "tls"
 git = "https://github.com/lin-community/tls.git"
 requested = "version:>=0.5.0"
-rev = "6c90be2a6df6f8ea8a85ed13ee0b8308b1f0128b"
+rev = "0c4afad6ffafc5a429ea908b55f1c18a10c14178"
 pkg = "lin-community/tls"
-version = "0.5.3"
+version = "0.5.4"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["pqc"]
 
@@ -34,7 +34,7 @@ deps = ["pqc"]
 name = "url"
 git = "https://github.com/lin-community/url.git"
 requested = "version:>=0.2.0"
-rev = "76ad3357f502ed94cde4c66166b081fb7a18c201"
+rev = "777e5af38356964757556dc86b20f3f551d484b9"
 pkg = "lin-community/url"
-version = "0.2.4"
+version = "0.2.5"
 registry = "https://linlang-dev.github.io/packages"

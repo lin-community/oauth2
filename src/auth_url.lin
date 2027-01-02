@@ -1,0 +1,380 @@
+//! Pure Sans-IO RFC 6749 §4.1.1 authorization-code URL builder with mandatory PKCE S256
+//! and `application/x-www-form-urlencoded` streaming query escaping.
+
+const HEX_UPPER: Array[U8, 16] = [
+	b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'A', b'B', b'C', b'D', b'E', b'F',
+]
+
+// 1 for RFC 3986 unreserved bytes `[A-Za-z0-9-._~]`, 0 otherwise.
+const QUERY_UNRESERVED: Array[U8, 256] = [
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8,
+	1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+@NoGC
+fun IsReservedAuthParam(key: String) -> Bool {
+	key == "response_type" || key == "client_id" || key == "redirect_uri" || key == "scope" ||
+		key == "state" || key == "nonce" || key == "code_challenge" ||
+		key == "code_challenge_method"
+}
+
+/// Appends `s` with exact `application/x-www-form-urlencoded` (`url.QueryEscape`) escaping directly into `sb`.
+fun AppendQueryEscaped(sb: StringBuilder, s: String) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var runStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if QUERY_UNRESERVED[b as I64] == 0u8 {
+			if i > runStart {
+				sb.AppendSlice(bytes[runStart..i])
+			}
+			if b == b' ' {
+				sb.AppendByte(b'+')
+			} else {
+				sb.AppendByte(b'%')
+				sb.AppendByte(HEX_UPPER[((b >> 4u8) & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_UPPER[(b & 0x0Fu8) as I64])
+			}
+			runStart = i + 1
+		}
+		i += 1
+	}
+	if runStart < n {
+		sb.AppendSlice(bytes[runStart..n])
+	}
+}
+
+fun AppendQueryParam(sb: StringBuilder, first: Bool, key: String, val: String) -> Bool {
+	if !first {
+		sb.AppendByte(b'&')
+	}
+	AppendQueryEscaped(sb, key)
+	sb.AppendByte(b'=')
+	AppendQueryEscaped(sb, val)
+	false
+}
+
+fun AppendQueryParamRawKey(sb: StringBuilder, first: Bool, key: String, val: String) -> Bool {
+	if !first {
+		sb.AppendByte(b'&')
+	}
+	sb.Append(key)
+	sb.AppendByte(b'=')
+	AppendQueryEscaped(sb, val)
+	false
+}
+
+fun AppendQueryParamRaw(sb: StringBuilder, first: Bool, key: String, val: String) -> Bool {
+	if !first {
+		sb.AppendByte(b'&')
+	}
+	sb.Append(key)
+	sb.AppendByte(b'=')
+	sb.Append(val)
+	false
+}
+
+fun AppendScopeParam(sb: StringBuilder, first: Bool, scopes: List[String]) -> Bool {
+	let n = scopes.Len()
+	if n == 0 {
+		return first
+	}
+	if !first {
+		sb.AppendByte(b'&')
+	}
+	sb.Append("scope=")
+	var i: I64 = 0
+	for i < n {
+		if i > 0 {
+			sb.AppendByte(b'+')
+		}
+		AppendQueryEscaped(sb, scopes[i])
+		i += 1
+	}
+	false
+}
+
+fun SortStringsInPlace(arr: List[String]) {
+	let n = arr.Len()
+	var i: I64 = 1
+	for i < n {
+		let cur = arr[i]
+		var j = i - 1
+		for j >= 0 && arr[j] > cur {
+			arr[j + 1] = arr[j]
+			j -= 1
+		}
+		arr[j + 1] = cur
+		i += 1
+	}
+}
+
+fun ValidateExtraAuthParam(k: String, v: String) -> Unit ! OAuthError {
+	if k.Len() == 0 || HasControlOrNul(k) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid extra authorization parameter name"))
+	}
+	if IsReservedAuthParam(k) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: extraParams must not override reserved parameter '${k}'"))
+	}
+	if HasControlOrNul(v) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: extra authorization parameter value contains control characters"))
+	}
+	.Ok(.())
+}
+
+fun BuildAuthUrlNoExtra(cfg: OAuthConfig, state: String, nonce: String, pkceChallenge: String) -> String {
+	let capEst = cfg.authorizationEndpoint.Len() + cfg.clientId.Len() + cfg.redirectUri.Len() + state.Len() +
+		nonce.Len() + 192
+	let sb = StringBuilder.WithCapacity(capEst)
+	sb.Append(cfg.authorizationEndpoint)
+	sb.AppendByte(b'?')
+	var first = true
+	first = AppendQueryParamRawKey(sb, first, "client_id", cfg.clientId)
+	first = AppendQueryParamRaw(sb, first, "code_challenge", pkceChallenge)
+	first = AppendQueryParamRaw(sb, first, "code_challenge_method", "S256")
+	if nonce.Len() > 0 {
+		first = AppendQueryParamRawKey(sb, first, "nonce", nonce)
+	}
+	first = AppendQueryParamRawKey(sb, first, "redirect_uri", cfg.redirectUri)
+	first = AppendQueryParamRaw(sb, first, "response_type", "code")
+	if cfg.scopes.Len() > 0 {
+		first = AppendScopeParam(sb, first, cfg.scopes)
+	}
+	_ = AppendQueryParamRawKey(sb, first, "state", state)
+	sb.Build()
+}
+
+@Inline
+fun MaybeEmitOneExtraBefore(
+	sb: StringBuilder,
+	var first: Bool,
+	var emitted: Bool,
+	ek: String,
+	ev: String,
+	nextKey: String,
+) {
+	if !emitted && ek < nextKey {
+		first = AppendQueryParam(sb, first, ek, ev)
+		emitted = true
+	}
+}
+
+fun BuildAuthUrlOneExtra(
+	cfg: OAuthConfig,
+	state: String,
+	nonce: String,
+	pkceChallenge: String,
+	ek: String,
+	ev: String,
+) -> String {
+	let capEst = cfg.authorizationEndpoint.Len() + cfg.clientId.Len() + cfg.redirectUri.Len() + state.Len() +
+		nonce.Len() + ek.Len() + ev.Len() + 200
+	let sb = StringBuilder.WithCapacity(capEst)
+	sb.Append(cfg.authorizationEndpoint)
+	sb.AppendByte(b'?')
+	var first = true
+	var emitted = false
+
+	MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "client_id")
+	first = AppendQueryParamRawKey(sb, first, "client_id", cfg.clientId)
+
+	MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "code_challenge")
+	first = AppendQueryParamRaw(sb, first, "code_challenge", pkceChallenge)
+
+	MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "code_challenge_method")
+	first = AppendQueryParamRaw(sb, first, "code_challenge_method", "S256")
+
+	if nonce.Len() > 0 {
+		MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "nonce")
+		first = AppendQueryParamRawKey(sb, first, "nonce", nonce)
+	}
+
+	MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "redirect_uri")
+	first = AppendQueryParamRawKey(sb, first, "redirect_uri", cfg.redirectUri)
+
+	MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "response_type")
+	first = AppendQueryParamRaw(sb, first, "response_type", "code")
+
+	if cfg.scopes.Len() > 0 {
+		MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "scope")
+		first = AppendScopeParam(sb, first, cfg.scopes)
+	}
+
+	MaybeEmitOneExtraBefore(sb, var first, var emitted, ek, ev, "state")
+	first = AppendQueryParamRawKey(sb, first, "state", state)
+
+	if !emitted {
+		_ = AppendQueryParam(sb, first, ek, ev)
+	}
+	sb.Build()
+}
+
+fun DrainExtraBefore(
+	sb: StringBuilder,
+	var first: Bool,
+	var ei: I64,
+	sortedKeys: List[String],
+	extraParams: Map[String, String],
+	limitKey: String,
+) {
+	let extraCount = sortedKeys.Len()
+	for ei < extraCount && sortedKeys[ei] < limitKey {
+		let ek = sortedKeys[ei]
+		first = AppendQueryParam(sb, first, ek, extraParams.GetOr(ek, ""))
+		ei += 1
+	}
+}
+
+fun BuildAuthUrlMultiExtra(
+	cfg: OAuthConfig,
+	state: String,
+	nonce: String,
+	pkceChallenge: String,
+	extraParams: Map[String, String],
+) -> String ! OAuthError {
+	let extraCount = extraParams.Len()
+	let sortedExtraKeys = List[String].WithCapacity(extraCount)
+	for k, v in extraParams {
+		try ValidateExtraAuthParam(k, v)
+		sortedExtraKeys.Push(k)
+	}
+	SortStringsInPlace(sortedExtraKeys)
+
+	let capEst = cfg.authorizationEndpoint.Len() + cfg.clientId.Len() + cfg.redirectUri.Len() + state.Len() +
+		nonce.Len() + 192 + extraCount * 32
+	let sb = StringBuilder.WithCapacity(capEst)
+	sb.Append(cfg.authorizationEndpoint)
+	sb.AppendByte(b'?')
+
+	// Emit standard keys in exact lexicographical order merged with sortedExtraKeys.
+	var ei: I64 = 0
+	var first = true
+
+	DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "client_id")
+	first = AppendQueryParamRawKey(sb, first, "client_id", cfg.clientId)
+
+	DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "code_challenge")
+	first = AppendQueryParamRaw(sb, first, "code_challenge", pkceChallenge)
+
+	DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "code_challenge_method")
+	first = AppendQueryParamRaw(sb, first, "code_challenge_method", "S256")
+
+	if nonce.Len() > 0 {
+		DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "nonce")
+		first = AppendQueryParamRawKey(sb, first, "nonce", nonce)
+	}
+
+	DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "redirect_uri")
+	first = AppendQueryParamRawKey(sb, first, "redirect_uri", cfg.redirectUri)
+
+	DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "response_type")
+	first = AppendQueryParamRaw(sb, first, "response_type", "code")
+
+	if cfg.scopes.Len() > 0 {
+		DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "scope")
+		first = AppendScopeParam(sb, first, cfg.scopes)
+	}
+
+	DrainExtraBefore(sb, var first, var ei, sortedExtraKeys, extraParams, "state")
+	first = AppendQueryParamRawKey(sb, first, "state", state)
+
+	for ei < extraCount {
+		let ek = sortedExtraKeys[ei]
+		first = AppendQueryParam(sb, first, ek, extraParams.GetOr(ek, ""))
+		ei += 1
+	}
+	.Ok(sb.Build())
+}
+
+fun BuildAuthUrlWithExistingQuery(
+	cfg: OAuthConfig,
+	state: String,
+	nonce: String,
+	pkceChallenge: String,
+	extraParams: Map[String, String],
+) -> String ! OAuthError {
+	let parsed = try ValidateHttpsUrlParsed(cfg.authorizationEndpoint, cfg.allowInsecureLoopback, "authorization endpoint")
+	var vals = match parsed.Query() {
+		.Ok(q) => q
+		.Err(e) => return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid authorization endpoint query: " + e.ToString()))
+	}
+	vals.Set("response_type", "code")
+	vals.Set("client_id", cfg.clientId)
+	vals.Set("redirect_uri", cfg.redirectUri)
+	let scope = cfg.ScopeString()
+	if scope.Len() > 0 {
+		vals.Set("scope", scope)
+	}
+	vals.Set("state", state)
+	if nonce.Len() > 0 {
+		vals.Set("nonce", nonce)
+	}
+	vals.Set("code_challenge", pkceChallenge)
+	vals.Set("code_challenge_method", "S256")
+
+	for k, v in extraParams {
+		try ValidateExtraAuthParam(k, v)
+		vals.Set(k, v)
+	}
+	.Ok(parsed.WithQuery(vals).ToString())
+}
+
+/// Builds an RFC 6749 §4.1.1 authorization-code URL with mandatory PKCE S256.
+///
+/// - Requires an `https://` authorization endpoint and redirect URI; plaintext
+///   `http://localhost` is permitted only when `cfg.allowInsecureLoopback` is true.
+/// - Always emits `code_challenge_method=S256`; caller-supplied `plain` or any
+///   reserved parameter override in `extraParams` is rejected with `SecurityViolation`.
+pub fun BuildAuthorizationUrl(
+	cfg: OAuthConfig,
+	state: String,
+	nonce: String,
+	pkceChallenge: String,
+	extraParams: Map[String, String],
+) -> String ! OAuthError {
+	try ValidateAuthUrlConfigCommon(cfg)
+	if state.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state must not be empty"))
+	}
+	if HasControlOrNul(state) || HasControlOrNul(nonce) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: state/nonce contain control characters"))
+	}
+	if !IsValidPkceS256Challenge(pkceChallenge) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: PKCE challenge must be a 43-character Base64URL S256 challenge"))
+	}
+
+	if cfg.authorizationEndpoint.Contains("?") {
+		return BuildAuthUrlWithExistingQuery(cfg, state, nonce, pkceChallenge, extraParams)
+	}
+	try ValidateHttpsUrl(cfg.authorizationEndpoint, cfg.allowInsecureLoopback, "authorization endpoint")
+
+	let extraCount = extraParams.Len()
+	if extraCount == 0 {
+		return .Ok(BuildAuthUrlNoExtra(cfg, state, nonce, pkceChallenge))
+	}
+	if extraCount == 1 {
+		var ek = ""
+		var ev = ""
+		for k, v in extraParams {
+			ek = k
+			ev = v
+		}
+		try ValidateExtraAuthParam(ek, ev)
+		return .Ok(BuildAuthUrlOneExtra(cfg, state, nonce, pkceChallenge, ek, ev))
+	}
+	BuildAuthUrlMultiExtra(cfg, state, nonce, pkceChallenge, extraParams)
+}

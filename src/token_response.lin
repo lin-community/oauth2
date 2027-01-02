@@ -1,0 +1,366 @@
+//! Pure Sans-IO OAuth 2.0 token-endpoint response parser with zero-alloc RFC 8259 fast path.
+
+import std.json
+
+/// Matches a plain JSON key slice against the 6 standard RFC 6749 token response fields:
+/// 0=`access_token`, 1=`token_type`, 2=`expires_in`, 3=`refresh_token`, 4=`scope`, 5=`id_token`, -1=unknown.
+@NoGC
+@Inline
+fun MatchTokenKey(bytes: Slice[U8], start: I64, end: I64) -> I64 {
+	let len = end - start
+	if len == 5 {
+		if bytes[start] == b's' && bytes[start + 1] == b'c' && bytes[start + 2] == b'o' &&
+				bytes[start + 3] == b'p' && bytes[start + 4] == b'e' {
+			return 4
+		}
+		return -1
+	}
+	if len == 8 {
+		if bytes[start] == b'i' && bytes[start + 1] == b'd' && bytes[start + 2] == b'_' &&
+				bytes[start + 3] == b't' && bytes[start + 4] == b'o' && bytes[start + 5] == b'k' &&
+				bytes[start + 6] == b'e' && bytes[start + 7] == b'n' {
+			return 5
+		}
+		return -1
+	}
+	if len == 10 {
+		let b0 = bytes[start]
+		if b0 == b't' && bytes[start + 1] == b'o' && bytes[start + 2] == b'k' &&
+				bytes[start + 3] == b'e' && bytes[start + 4] == b'n' && bytes[start + 5] == b'_' &&
+				bytes[start + 6] == b't' && bytes[start + 7] == b'y' && bytes[start + 8] == b'p' &&
+				bytes[start + 9] == b'e' {
+			return 1
+		}
+		if b0 == b'e' && bytes[start + 1] == b'x' && bytes[start + 2] == b'p' &&
+				bytes[start + 3] == b'i' && bytes[start + 4] == b'r' && bytes[start + 5] == b'e' &&
+				bytes[start + 6] == b's' && bytes[start + 7] == b'_' && bytes[start + 8] == b'i' &&
+				bytes[start + 9] == b'n' {
+			return 2
+		}
+		return -1
+	}
+	if len == 12 {
+		if bytes[start] == b'a' && bytes[start + 1] == b'c' && bytes[start + 2] == b'c' &&
+				bytes[start + 3] == b'e' && bytes[start + 4] == b's' && bytes[start + 5] == b's' &&
+				bytes[start + 6] == b'_' && bytes[start + 7] == b't' && bytes[start + 8] == b'o' &&
+				bytes[start + 9] == b'k' && bytes[start + 10] == b'e' && bytes[start + 11] == b'n' {
+			return 0
+		}
+		return -1
+	}
+	if len == 13 {
+		if bytes[start] == b'r' && bytes[start + 1] == b'e' && bytes[start + 2] == b'f' &&
+				bytes[start + 3] == b'r' && bytes[start + 4] == b'e' && bytes[start + 5] == b's' &&
+				bytes[start + 6] == b'h' && bytes[start + 7] == b'_' && bytes[start + 8] == b't' &&
+				bytes[start + 9] == b'o' && bytes[start + 10] == b'k' &&
+				bytes[start + 11] == b'e' && bytes[start + 12] == b'n' {
+			return 3
+		}
+	}
+	-1
+}
+
+@Inline
+fun BuildTokenSet(
+	accessToken: String,
+	tokenType: String,
+	refreshToken: String,
+	scope: String,
+	idToken: String,
+	expiresIn: I64,
+	hasExpiresIn: Bool,
+	nowUnixSec: I64,
+) -> TokenSet {
+	let issuedAt = if nowUnixSec < 0 { 0 } else { nowUnixSec }
+	var expiresAt: I64 = 0
+	if issuedAt > 0 && hasExpiresIn {
+		expiresAt = if issuedAt <= I64_MAX_VAL - expiresIn {
+			issuedAt + expiresIn
+		} else {
+			I64_MAX_VAL
+		}
+	}
+	TokenSet{
+		accessToken: accessToken
+		tokenType: tokenType
+		expiresIn: expiresIn
+		refreshToken: refreshToken
+		scope: scope
+		idToken: idToken
+		issuedAtUnixSec: issuedAt
+		expiresAtUnixSec: expiresAt
+	}
+}
+
+/// Zero-alloc fast path for flat unescaped RFC 6749 2xx token responses.
+/// Returns `.None` to fall back to full strict `json.ParseWith` on any escape, unknown key,
+/// duplicate key, negative/fractional number, or syntax error.
+fun TryParseTokenResponseFast(body: String, nowUnixSec: I64) -> ?(TokenSet ! OAuthError) {
+	let bytes = body.Bytes()
+	let n = bytes.Len()
+	var pos: I64 = 0
+	SkipJsonWs(bytes, n, var pos)
+	if pos >= n || bytes[pos] != b'{' {
+		return .None
+	}
+	pos += 1
+	SkipJsonWs(bytes, n, var pos)
+	if pos >= n || bytes[pos] == b'}' {
+		return .None
+	}
+
+	var seenMask: U32 = 0u32
+	var accStart: I64 = 0
+	var accEnd: I64 = 0
+	var accFlags: U32 = 0u32
+	var typStart: I64 = 0
+	var typEnd: I64 = 0
+	var typFlags: U32 = 0u32
+	var refStart: I64 = 0
+	var refEnd: I64 = 0
+	var refFlags: U32 = 0u32
+	var scpStart: I64 = 0
+	var scpEnd: I64 = 0
+	var scpFlags: U32 = 0u32
+	var idtStart: I64 = 0
+	var idtEnd: I64 = 0
+	var idtFlags: U32 = 0u32
+	var expiresIn: I64 = 0
+	var hasExpiresIn = false
+	var tmpFlags: U32 = 0u32
+
+	for true {
+		let kStart = pos + 1
+		let kEnd = ScanPlainJsonStrFlags(bytes, n, var pos, var tmpFlags)
+		if kEnd < 0 {
+			return .None
+		}
+		let kid = MatchTokenKey(bytes, kStart, kEnd)
+		if kid < 0 {
+			return .None
+		}
+		let bit = 1u32 << (kid as U32)
+		if (seenMask & bit) != 0u32 {
+			return .None
+		}
+		seenMask = seenMask | bit
+
+		SkipJsonWs(bytes, n, var pos)
+		if pos >= n || bytes[pos] != b':' {
+			return .None
+		}
+		pos += 1
+		SkipJsonWs(bytes, n, var pos)
+		if pos >= n {
+			return .None
+		}
+
+		if kid == 2 {
+			let val = ScanNonNegJsonInt(bytes, n, var pos)
+			if val < 0 {
+				return .None
+			}
+			expiresIn = val
+			hasExpiresIn = true
+		} else {
+			let vStart = pos + 1
+			let vEnd = ScanPlainJsonStrFlags(bytes, n, var pos, var tmpFlags)
+			if vEnd < 0 {
+				return .None
+			}
+			if kid == 0 {
+				accStart = vStart
+				accEnd = vEnd
+				accFlags = tmpFlags
+			} else if kid == 1 {
+				typStart = vStart
+				typEnd = vEnd
+				typFlags = tmpFlags
+			} else if kid == 3 {
+				refStart = vStart
+				refEnd = vEnd
+				refFlags = tmpFlags
+			} else if kid == 4 {
+				scpStart = vStart
+				scpEnd = vEnd
+				scpFlags = tmpFlags
+			} else {
+				idtStart = vStart
+				idtEnd = vEnd
+				idtFlags = tmpFlags
+			}
+		}
+
+		SkipJsonWs(bytes, n, var pos)
+		if pos >= n {
+			return .None
+		}
+		if bytes[pos] == b',' {
+			pos += 1
+			SkipJsonWs(bytes, n, var pos)
+			continue
+		}
+		if bytes[pos] == b'}' {
+			pos += 1
+			break
+		}
+		return .None
+	}
+	SkipJsonWs(bytes, n, var pos)
+	if pos != n {
+		return .None
+	}
+
+	if (seenMask & 1u32) == 0u32 {
+		return .Some(.Err(OAuthError.New(.InvalidToken, "oauth2: token response missing 'access_token'")))
+	}
+	if accEnd == accStart {
+		return .Some(.Err(OAuthError.New(.InvalidToken, "oauth2: token response 'access_token' must not be empty")))
+	}
+	if (accFlags & 1u32) != 0u32 {
+		return .Some(.Err(OAuthError.New(
+			.SecurityViolation,
+			"oauth2: token response 'access_token' contains forbidden header or control characters",
+		)))
+	}
+	if (seenMask & 2u32) == 0u32 {
+		return .Some(.Err(OAuthError.New(.InvalidToken, "oauth2: token response missing 'token_type'")))
+	}
+	if typEnd == typStart {
+		return .Some(.Err(OAuthError.New(.InvalidToken, "oauth2: token response 'token_type' must not be empty")))
+	}
+	if (typFlags & 1u32) != 0u32 {
+		return .Some(.Err(OAuthError.New(
+			.SecurityViolation,
+			"oauth2: token response 'token_type' contains forbidden header or control characters",
+		)))
+	}
+	if (refFlags & 2u32) != 0u32 {
+		return .Some(.Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'refresh_token' contains control characters")))
+	}
+	if (scpFlags & 2u32) != 0u32 {
+		return .Some(.Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'scope' contains control characters")))
+	}
+	if (idtFlags & 2u32) != 0u32 {
+		return .Some(.Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'id_token' contains control characters")))
+	}
+	let refreshToken = if (seenMask & 8u32) != 0u32 {
+		body.Slice(refStart, refEnd)
+	} else {
+		""
+	}
+	let scope = if (seenMask & 16u32) != 0u32 {
+		body.Slice(scpStart, scpEnd)
+	} else {
+		""
+	}
+	let idToken = if (seenMask & 32u32) != 0u32 {
+		body.Slice(idtStart, idtEnd)
+	} else {
+		""
+	}
+	.Some(.Ok(BuildTokenSet(
+		body.Slice(accStart, accEnd),
+		body.Slice(typStart, typEnd),
+		refreshToken,
+		scope,
+		idToken,
+		expiresIn,
+		hasExpiresIn,
+		nowUnixSec,
+	)))
+}
+
+fun ParseTokenErrorResponse(status: I64, body: String) -> OAuthError {
+	var code = ""
+	var desc = ""
+	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: JSON_MAX_DEPTH }
+	if let .Ok(v) = json.ParseWith(body, opts) {
+		if let .Obj(m) = v {
+			code = ExtractJsonStrOrEmpty(m, "error")
+			desc = ExtractJsonStrOrEmpty(m, "error_description")
+		}
+	}
+	let base = if code.Len() > 0 {
+		"oauth2: token endpoint error '${code}' (HTTP ${status})"
+	} else {
+		"oauth2: token endpoint returned HTTP ${status}"
+	}
+	let message = if desc.Len() > 0 {
+		base + ": " + desc
+	} else {
+		base
+	}
+	OAuthError.TokenEndpoint(message, code, status)
+}
+
+/// Parses an OAuth 2.0 token-endpoint response (`status`, JSON `body`, injected `nowUnixSec`).
+///
+/// - Non-2xx responses map RFC 6749 `error` values (`invalid_grant`, `invalid_client`,
+///   `slow_down`, `authorization_pending`, etc.) into `OAuthErrorKind.TokenEndpoint`
+///   with `oauthError`/`statusCode` populated.
+/// - 2xx responses require a non-empty string `access_token` and `token_type`;
+///   `expires_in` (when present) must be a non-negative integer.
+/// - Bodies larger than 256 KiB are rejected with `LimitExceeded` before JSON parsing.
+pub fun ParseTokenResponse(status: I64, body: String, nowUnixSec: I64) -> TokenSet ! OAuthError {
+	if body.Len() > DEFAULT_MAX_RESPONSE_BYTES {
+		return .Err(OAuthError.New(.LimitExceeded, "oauth2: token response exceeds 256 KiB limit"))
+	}
+	if status < 200 || status >= 300 {
+		return .Err(ParseTokenErrorResponse(status, body))
+	}
+	if let .Some(fastRes) = TryParseTokenResponseFast(body, nowUnixSec) {
+		return fastRes
+	}
+
+	let entries = try ParseJsonObjectStrict(body, .InvalidToken, "token response")
+	let accessToken = try RequireJsonString(entries, "access_token", .InvalidToken, "token response")
+	if accessToken.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'access_token' must not be empty"))
+	}
+	if HasWhitespaceOrControl(accessToken) {
+		return .Err(OAuthError.New(
+			.SecurityViolation,
+			"oauth2: token response 'access_token' contains forbidden header or control characters",
+		))
+	}
+	let tokenType = try RequireJsonString(entries, "token_type", .InvalidToken, "token response")
+	if tokenType.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'token_type' must not be empty"))
+	}
+	if HasWhitespaceOrControl(tokenType) {
+		return .Err(OAuthError.New(
+			.SecurityViolation,
+			"oauth2: token response 'token_type' contains forbidden header or control characters",
+		))
+	}
+	let refreshToken = try OptionalJsonString(entries, "refresh_token", .InvalidToken, "token response")
+	if HasControlOrNul(refreshToken) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'refresh_token' contains control characters"))
+	}
+	let scope = try OptionalJsonString(entries, "scope", .InvalidToken, "token response")
+	if HasControlOrNul(scope) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'scope' contains control characters"))
+	}
+	let idToken = try OptionalJsonString(entries, "id_token", .InvalidToken, "token response")
+	if HasControlOrNul(idToken) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: token response 'id_token' contains control characters"))
+	}
+
+	var expiresIn: I64 = 0
+	var hasExpiresIn = false
+	if let .Some(v) = entries.Get("expires_in") {
+		match v {
+			.Int(n) => {
+				if n < 0 {
+					return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'expires_in' must be non-negative"))
+				}
+				expiresIn = n
+				hasExpiresIn = true
+			}
+			_ => return .Err(OAuthError.New(.InvalidToken, "oauth2: token response 'expires_in' must be an integer"))
+		}
+	}
+
+	.Ok(BuildTokenSet(accessToken, tokenType, refreshToken, scope, idToken, expiresIn, hasExpiresIn, nowUnixSec))
+}

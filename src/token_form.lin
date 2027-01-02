@@ -1,0 +1,186 @@
+//! Pure Sans-IO OAuth 2.0 token request form builders (RFC 6749 & RFC 8628)
+//! and RFC 6749 §2.3.1 HTTP Basic client-authentication header builder.
+
+import std.crypto
+import std.encoding
+import url
+
+const TOKEN_GRANT_AUTH_CODE: String = "authorization_code"
+const TOKEN_GRANT_CLIENT_CREDENTIALS: String = "client_credentials"
+const TOKEN_GRANT_REFRESH_TOKEN: String = "refresh_token"
+const TOKEN_GRANT_DEVICE_CODE: String = "urn:ietf:params:oauth:grant-type:device_code"
+
+@Inline
+fun AppendFormField(sb: StringBuilder, first: Bool, key: String, val: String) -> Bool {
+	if !first {
+		sb.AppendByte(b'&')
+	}
+	sb.Append(key)
+	sb.AppendByte(b'=')
+	AppendQueryEscaped(sb, val)
+	false
+}
+
+fun ValidateTokenReqText(s: String, field: String) -> Unit ! OAuthError {
+	if HasControlOrNul(s) {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: ${field} contains control characters"))
+	}
+	.Ok(.())
+}
+
+fun ValidateAuthCodeGrantFields(req: TokenRequest) -> Unit ! OAuthError {
+	if req.code.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: authorization code must not be empty"))
+	}
+	if req.redirectUri.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: redirectUri must not be empty"))
+	}
+	if req.redirectUri.Contains("#") || req.redirectUri.Contains("\\") {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: redirectUri must not contain fragment or backslash"))
+	}
+	if !IsValidPkceVerifier(req.codeVerifier) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: code_verifier must be 43..128 RFC 7636 unreserved characters"))
+	}
+	.Ok(.())
+}
+
+/// Builds a deterministic `application/x-www-form-urlencoded` token request body for
+/// authorization code + PKCE, client credentials, refresh token, or device code grants.
+pub fun BuildTokenRequestForm(req: TokenRequest) -> String ! OAuthError {
+	if req.grantType.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: grantType must not be empty"))
+	}
+	try ValidateTokenReqText(req.clientId, "clientId")
+	try ValidateTokenReqText(req.clientSecret, "clientSecret")
+	try ValidateTokenReqText(req.code, "code")
+	try ValidateTokenReqText(req.redirectUri, "redirectUri")
+	try ValidateTokenReqText(req.refreshToken, "refreshToken")
+	try ValidateTokenReqText(req.deviceCode, "deviceCode")
+	try ValidateTokenReqText(req.scope, "scope")
+	try ValidateTokenReqText(req.audience, "audience")
+	if req.clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+
+	var isAuthCode = false
+	var isRefresh = false
+	var isDevice = false
+	if req.grantType == TOKEN_GRANT_AUTH_CODE {
+		try ValidateAuthCodeGrantFields(req)
+		isAuthCode = true
+	} else if req.grantType == TOKEN_GRANT_CLIENT_CREDENTIALS {
+		// No additional required fields.
+	} else if req.grantType == TOKEN_GRANT_REFRESH_TOKEN {
+		if req.refreshToken.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: refreshToken must not be empty"))
+		}
+		isRefresh = true
+	} else if req.grantType == TOKEN_GRANT_DEVICE_CODE {
+		if req.deviceCode.Len() == 0 {
+			return .Err(OAuthError.New(.InvalidConfig, "oauth2: deviceCode must not be empty"))
+		}
+		isDevice = true
+	} else {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: unsupported grant_type '${req.grantType}'"))
+	}
+	if req.scope.Len() > 0 {
+		_ = try ParseScopes(req.scope)
+	}
+
+	// Emit fields in exact lexicographical order matching `url.Values.Encode()`:
+	// audience, client_id, client_secret, code, code_verifier, device_code, grant_type, redirect_uri, refresh_token, scope.
+	let sb = StringBuilder.WithCapacity(256)
+	var first = true
+	if req.audience.Len() > 0 {
+		first = AppendFormField(sb, first, "audience", req.audience)
+	}
+	first = AppendFormField(sb, first, "client_id", req.clientId)
+	if req.clientSecret.Len() > 0 {
+		first = AppendFormField(sb, first, "client_secret", req.clientSecret)
+	}
+	if isAuthCode {
+		first = AppendFormField(sb, first, "code", req.code)
+		first = AppendFormField(sb, first, "code_verifier", req.codeVerifier)
+	}
+	if isDevice {
+		first = AppendFormField(sb, first, "device_code", req.deviceCode)
+	}
+	first = AppendFormField(sb, first, "grant_type", req.grantType)
+	if isAuthCode {
+		first = AppendFormField(sb, first, "redirect_uri", req.redirectUri)
+	}
+	if isRefresh {
+		first = AppendFormField(sb, first, "refresh_token", req.refreshToken)
+	}
+	if req.scope.Len() > 0 {
+		_ = AppendFormField(sb, first, "scope", req.scope)
+	}
+	.Ok(sb.Build())
+}
+
+/// Builds the token request form for an authorization-code + PKCE exchange.
+pub fun BuildAuthorizationCodeTokenForm(
+	clientId: String,
+	clientSecret: String,
+	code: String,
+	redirectUri: String,
+	codeVerifier: String,
+) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_AUTH_CODE)
+		.WithClient(clientId, clientSecret)
+		.WithAuthorizationCode(code, redirectUri, codeVerifier)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds the token request form for the client-credentials grant.
+pub fun BuildClientCredentialsForm(clientId: String, clientSecret: String, scope: String) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_CLIENT_CREDENTIALS)
+		.WithClient(clientId, clientSecret)
+		.WithScope(scope)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds the token request form for the refresh-token grant.
+pub fun BuildRefreshTokenForm(
+	clientId: String,
+	clientSecret: String,
+	refreshToken: String,
+	scope: String,
+) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_REFRESH_TOKEN)
+		.WithClient(clientId, clientSecret)
+		.WithRefreshToken(refreshToken)
+		.WithScope(scope)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds the token request form for the RFC 8628 device-code grant.
+pub fun BuildDeviceCodeForm(clientId: String, clientSecret: String, deviceCode: String) -> String ! OAuthError {
+	let req = TokenRequest.New(TOKEN_GRANT_DEVICE_CODE)
+		.WithClient(clientId, clientSecret)
+		.WithDeviceCode(deviceCode)
+	BuildTokenRequestForm(req)
+}
+
+/// Builds an RFC 6749 §2.3.1 HTTP `Authorization: Basic ...` header for `client_secret_basic`.
+///
+/// Rejects empty `clientId` and any control/CRLF/NUL characters in credentials, applies
+/// `application/x-www-form-urlencoded` encoding to both components per RFC 6749 §2.3.1,
+/// Base64-encodes `encId:encSecret`, and volatile-zeroizes the intermediate credential buffer.
+pub fun BuildBasicAuthHeader(clientId: String, clientSecret: String) -> String ! OAuthError {
+	if clientId.Len() == 0 {
+		return .Err(OAuthError.New(.InvalidConfig, "oauth2: clientId must not be empty"))
+	}
+	if HasControlOrNul(clientId) || HasControlOrNul(clientSecret) {
+		return .Err(OAuthError.New(.SecurityViolation, "oauth2: client credentials contain forbidden control characters"))
+	}
+	let encId = url.QueryEscape(clientId)
+	let encSec = url.QueryEscape(clientSecret)
+	let raw = List[U8].WithCapacity(encId.Len() + 1 + encSec.Len())
+	raw.AppendSlice(encId.Bytes())
+	raw.Push(b':')
+	raw.AppendSlice(encSec.Bytes())
+	let b64 = encoding.Base64Encode(raw.AsSlice())
+	crypto.Zeroize(raw.AsSlice())
+	.Ok("Basic " + b64)
+}

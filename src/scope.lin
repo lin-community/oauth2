@@ -1,0 +1,165 @@
+//! Pure Sans-IO ASCII control-character and RFC 6749 §3.3 scope validation helpers.
+
+const I64_MAX_VAL: I64 = 9223372036854775807
+
+@NoGC
+@Inline
+fun HasControlOrNul(s: String) -> Bool {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Returns `true` when `s` contains any ASCII control char, whitespace (`<= 0x20`), DEL, or non-ASCII byte.
+@NoGC
+@Inline
+fun HasWhitespaceOrControl(s: String) -> Bool {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b <= 0x20u8 || b >= 0x7Fu8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Returns `true` when `token` is a valid RFC 6749 §3.3 `scope-token`:
+/// non-empty, consisting solely of `%x21 / %x23-5B / %x5D-7E` (printable ASCII excluding space, `"`, `\`).
+@NoGC
+pub fun IsValidScopeToken(token: String) -> Bool {
+	let bytes = token.Bytes()
+	let n = bytes.Len()
+	if n == 0 {
+		return false
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x21u8 || b > 0x7Eu8 || b == 0x22u8 || b == 0x5Cu8 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+/// Strictly parses an RFC 6749 §3.3 space-delimited `scope` string into validated tokens.
+/// Rejects leading/trailing/repeated spaces, control characters, and invalid scope-token bytes.
+pub fun ParseScopes(scopeStr: String) -> List[String] ! OAuthError {
+	if scopeStr.Len() == 0 {
+		return .Ok([])
+	}
+	let bytes = scopeStr.Bytes()
+	let out: List[String] = []
+	let n = bytes.Len()
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= n {
+		if i == n || bytes[i] == b' ' {
+			if i == start {
+				return .Err(OAuthError.New(.InvalidConfig, "oauth2: scope contains empty or repeated whitespace"))
+			}
+			let tok = scopeStr.Slice(start, i)
+			if !IsValidScopeToken(tok) {
+				return .Err(OAuthError.New(.InvalidConfig, "oauth2: invalid scope token"))
+			}
+			out.Push(tok)
+			start = i + 1
+		}
+		i += 1
+	}
+	.Ok(out)
+}
+
+/// Validates a scope token span `[start..end)` and compares against `reqBytes`.
+/// Returns `-1` if invalid token, `1` if valid and exact match, `0` if valid non-match.
+@NoGC
+@Inline
+fun CheckScopeSpan(bytes: Slice[U8], start: I64, end: I64, reqBytes: Slice[U8]) -> I64 {
+	let tokLen = end - start
+	if tokLen == 0 {
+		return -1
+	}
+	var matchReq = tokLen == reqBytes.Len()
+	var k = start
+	for k < end {
+		let b = bytes[k]
+		if b < 0x21u8 || b > 0x7Eu8 || b == 0x22u8 || b == 0x5Cu8 {
+			return -1
+		}
+		if matchReq && b != reqBytes[k - start] {
+			matchReq = false
+		}
+		k += 1
+	}
+	if matchReq { 1 } else { 0 }
+}
+
+/// Returns `true` iff `requiredScope` is an exact space-delimited token in `grantedScope`.
+/// Fails closed (returns `false`) on malformed `grantedScope` or invalid `requiredScope`,
+/// preventing substring spoofing (e.g., `"read"` will never match `"read:admin"`).
+pub fun HasScope(grantedScope: String, requiredScope: String) -> Bool {
+	if !IsValidScopeToken(requiredScope) {
+		return false
+	}
+	let bytes = grantedScope.Bytes()
+	let n = bytes.Len()
+	if n == 0 {
+		return false
+	}
+	let reqBytes = requiredScope.Bytes()
+	var found = false
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= n {
+		if i == n || bytes[i] == b' ' {
+			let st = CheckScopeSpan(bytes, start, i, reqBytes)
+			if st < 0 {
+				return false
+			}
+			if st == 1 {
+				found = true
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	found
+}
+
+/// Returns `true` iff every token in `requiredScopes` is an exact token in `grantedScope`.
+/// Fails closed when `grantedScope` is malformed or any required scope is invalid.
+pub fun HasAllScopes(grantedScope: String, requiredScopes: List[String]) -> Bool {
+	let granted = match ParseScopes(grantedScope) {
+		.Ok(list) => list
+		.Err(_) => return false
+	}
+	for req in requiredScopes {
+		if !IsValidScopeToken(req) {
+			return false
+		}
+		var found = false
+		for g in granted {
+			if g == req {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	true
+}
